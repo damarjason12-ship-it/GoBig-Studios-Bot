@@ -251,11 +251,13 @@ async def ping_cmd(interaction: discord.Interaction) -> None:
 
 @bot.tree.command(name="scan", description="Trigger an immediate Roblox discovery scan now")
 async def scan_cmd(interaction: discord.Interaction) -> None:
-await interaction.response.defer(ephemeral=True)
-stats = await bot.run_discovery_cycle()
-await interaction.followup.send(
-f"✅ Scan complete! Checked {stats['scanned']} Roblox experiences and posted {stats['posted']} new discovery embeds.",
-ephemeral=True,
-)
-if name == "main":
-bot.run(DISCORD_TOKEN)
+    await interaction.response.defer(ephemeral=True)
+    stats = await bot.run_discovery_cycle()
+    await interaction.followup.send(
+        f"✅ **Scan complete!** Checked **{stats['scanned']}** Roblox experiences and posted **{stats['posted']}** new discovery embeds.",
+        ephemeral=True,
+    )
+
+
+if __name__ == "__main__":
+    bot.run(DISCORD_TOKEN)
