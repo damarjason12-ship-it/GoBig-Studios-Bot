@@ -1,94 +1,222 @@
-"""GoBig Studios Bot - initial foundation."""
 import asyncio
-import os
 import logging
-
+import os
+import aiohttp
 import discord
-from discord.ext import commands
+from discord import app_commands
+from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-import database
-from setup_manager import setup_guild
+import database as db
+from embeds import build_discovery_embed
+from roblox_scanner import RobloxScanner, classify_channels
 
 load_dotenv()
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
-log = logging.getLogger("gobig")
+logger = logging.getLogger("gobig")
 
-TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
-GUILD_ID_RAW = os.getenv("GUILD_ID", "").strip()
+DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
+if not DISCORD_TOKEN:
+    raise RuntimeError("DISCORD_TOKEN is missing. Add it to .env or your hosting environment.")
 
-intents = discord.Intents.default()
-intents.guilds = True
-intents.members = True
+ROLE_TRIAL = "Trial"
+ROLE_ACCESS = "Game Bot Access"
+ROLE_TRAINER = "Trainer"
 
-bot = commands.Bot(command_prefix="!", intents=intents)
-_setup_lock = asyncio.Lock()
-_setup_complete: set[int] = set()
+CATEGORY_NAME = "--- Gamebot ---"
+CHANNEL_SPECS = [
+    ("games_channel_id", "games"),
+    ("new_games_channel_id", "new-games"),
+    ("rising_games_channel_id", "rising-games"),
+    ("staff_reports_channel_id", "staff-reports"),
+    ("tickets_channel_id", "tickets"),
+    ("message_prompt_channel_id", "message-prompt"),
+    ("guide_channel_id", "guide"),
+]
+
+
+class GoBigBot(commands.Bot):
+    def __init__(self) -> None:
+        intents = discord.Intents.default()
+        intents.guilds = True
+        intents.members = True
+        intents.message_content = True
+        super().__init__(command_prefix="!", intents=intents)
+        self.scanner = RobloxScanner()
+        self.http_session: aiohttp.ClientSession | None = None
+        self._scan_lock = asyncio.Lock()
+
+    async def setup_hook(self) -> None:
+        await db.init_db()
+        self.http_session = aiohttp.ClientSession(
+            headers={"User-Agent": "GoBigStudiosBot/2.0"}
+        )
+        if not self.auto_scan_loop.is_running():
+            self.auto_scan_loop.start()
+
+    async def close(self) -> None:
+        if self.http_session and not self.http_session.closed:
+            await self.http_session.close()
+        await super().close()
+
+    async def ensure_guild_setup(self, guild: discord.Guild) -> None:
+        cfg = await db.get_guild_config(guild.id) or {}
+
+        async def get_or_create_role(role_id_key: str, role_name: str) -> discord.Role:
+            saved_id = cfg.get(role_id_key)
+            role = guild.get_role(saved_id) if saved_id else None
+            if role is None:
+                role = discord.utils.get(guild.roles, name=role_name)
+            if role is None:
+                role = await guild.create_role(name=role_name, reason="GoBig Studios automatic setup")
+            return role
+
+        trial_role = await get_or_create_role("trial_role_id", ROLE_TRIAL)
+        access_role = await get_or_create_role("access_role_id", ROLE_ACCESS)
+        trainer_role = await get_or_create_role("trainer_role_id", ROLE_TRAINER)
+
+        category = guild.get_channel(cfg.get("category_id") or 0)
+        if not isinstance(category, discord.CategoryChannel):
+            category = discord.utils.find(
+                lambda c: isinstance(c, discord.CategoryChannel) and "gamebot" in c.name.lower(),
+                guild.channels,
+            )
+        if category is None:
+            category = await guild.create_category(CATEGORY_NAME, reason="GoBig Studios automatic setup")
+
+        channel_updates = {
+            "trial_role_id": trial_role.id,
+            "access_role_id": access_role.id,
+            "trainer_role_id": trainer_role.id,
+            "category_id": category.id,
+        }
+
+        for key, base_name in CHANNEL_SPECS:
+            ch = guild.get_channel(cfg.get(key) or 0)
+            if not isinstance(ch, discord.TextChannel):
+                ch = discord.utils.find(
+                    lambda c: isinstance(c, discord.TextChannel) and base_name in c.name.lower(),
+                    guild.text_channels,
+                )
+            if ch is None:
+                ch = await guild.create_text_channel(
+                    base_name, category=category, reason="GoBig Studios automatic setup"
+                )
+            channel_updates[key] = ch.id
+
+        await db.upsert_guild_config(guild.id, **channel_updates)
+        logger.info("Verified server setup for %s (%s)", guild.name, guild.id)
+
+    async def run_discovery_cycle(self) -> dict:
+        if self.http_session is None:
+            return {"scanned": 0, "posted": 0}
+
+        async with self._scan_lock:
+            universe_ids = await self.scanner.discover_universe_ids(self.http_session)
+            games = await self.scanner.fetch_universe_details(self.http_session, universe_ids)
+
+            posted_count = 0
+            for raw_game in games:
+                saved = await db.upsert_game(raw_game)
+                ccu_stats = await db.get_ccu_stats(saved["universe_id"])
+                saved["prob_1k"] = raw_game.get("prob_1k", 15)
+                targets = classify_channels(
+                    saved,
+                    age_days=raw_game.get("age_days", 30),
+                    trend_pct=ccu_stats.get("trend_pct", 0.0),
+                )
+                if not targets:
+                    continue
+
+                for guild in self.guilds:
+                    cfg = await db.get_guild_config(guild.id)
+                    if not cfg:
+                        continue
+
+                    for ch_type in targets:
+                        if await db.has_posted_in_channel(guild.id, saved["universe_id"], ch_type):
+                            continue
+
+                        col_map = {
+                            "games": "games_channel_id",
+                            "new-games": "new_games_channel_id",
+                            "rising-games": "rising_games_channel_id",
+                        }
+                        ch_id = cfg.get(col_map[ch_type])
+                        channel = guild.get_channel(ch_id) if ch_id else None
+                        if not isinstance(channel, discord.TextChannel):
+                            continue
+
+                        embed = build_discovery_embed(saved, ccu_stats, channel_type=ch_type)
+                        try:
+                            msg = await channel.send(embed=embed)
+                            await db.record_channel_post(
+                                guild.id, saved["universe_id"], ch_type, channel.id, msg.id
+                            )
+                            posted_count += 1
+                            await asyncio.sleep(1.0)
+                        except Exception as exc:
+                            logger.warning("Failed posting to %s in %s: %s", ch_type, guild.name, exc)
+
+            return {"scanned": len(games), "posted": posted_count}
+
+    @tasks.loop(minutes=5)
+    async def auto_scan_loop(self) -> None:
+        logger.info("Running scheduled 5-minute Roblox discovery scan...")
+        stats = await self.run_discovery_cycle()
+        logger.info("Scan finished: scanned=%s, new_posts=%s", stats["scanned"], stats["posted"])
+
+    @auto_scan_loop.before_loop
+    async def before_auto_scan(self) -> None:
+        await self.wait_until_ready()
+        await asyncio.sleep(5)
+
+
+bot = GoBigBot()
 
 
 @bot.event
-async def on_ready():
-    if bot.user is None:
-        return
-
-    log.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
-
-    async with _setup_lock:
-        await database.init_db()
-
-        target_guild_id = int(GUILD_ID_RAW) if GUILD_ID_RAW else None
-        guilds = [
-            guild for guild in bot.guilds
-            if target_guild_id is None or guild.id == target_guild_id
-        ]
-
-        for guild in guilds:
-            if guild.id in _setup_complete:
-                continue
-            try:
-                result = await setup_guild(guild)
-                roles = result["roles"]
-                channels = result["channels"]
-
-                from database import save_guild_setup
-                await save_guild_setup(
-                    guild.id,
-                    result["category"].id,
-                    roles["Trial"].id,
-                    roles["Game Bot Access"].id,
-                    roles["Trainer"].id,
-                )
-
-                _setup_complete.add(guild.id)
-                log.info(
-                    "Server setup complete for %s (%s). Roles: %s. Channels: %s",
-                    guild.name,
-                    guild.id,
-                    ", ".join(f"{name}={role.id}" for name, role in roles.items()),
-                    ", ".join(f"{name}={channel.id}" for name, channel in channels.items()),
-                )
-            except discord.Forbidden:
-                log.exception(
-                    "Missing permissions in %s. Give the bot Manage Roles and "
-                    "Manage Channels, and move its highest role above the roles "
-                    "it must manage.",
-                    guild.name,
-                )
-            except Exception:
-                log.exception("Setup failed for server %s (%s)", guild.name, guild.id)
+async def on_ready() -> None:
+    logger.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
+    for guild in bot.guilds:
+        try:
+            await bot.ensure_guild_setup(guild)
+            bot.tree.copy_global_to(guild=guild)
+            await bot.tree.sync(guild=guild)
+            logger.info("Synced slash commands to %s", guild.name)
+        except Exception as exc:
+            logger.error("Setup/sync error in %s: %s", guild.name, exc)
 
 
-@bot.command(name="ping")
-async def ping(ctx: commands.Context):
-    await ctx.reply(f"Pong! `{round(bot.latency * 1000)} ms`")
+@bot.event
+async def on_guild_join(guild: discord.Guild) -> None:
+    await bot.ensure_guild_setup(guild)
+    bot.tree.copy_global_to(guild=guild)
+    await bot.tree.sync(guild=guild)
+
+
+@bot.tree.command(name="ping", description="Check if GoBig Studios Bot is online and responsive")
+async def ping_cmd(interaction: discord.Interaction) -> None:
+    latency_ms = round(bot.latency * 1000)
+    await interaction.response.send_message(
+        f"🦍 **GoBig Studios Bot is online!** Latency: `{latency_ms}ms` • Auto-scan: every **5 minutes**.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="scan", description="Trigger an immediate Roblox discovery scan now")
+async def scan_cmd(interaction: discord.Interaction) -> None:
+    await interaction.response.defer(ephemeral=True)
+    stats = await bot.run_discovery_cycle()
+    await interaction.followup.send(
+        f"✅ **Scan complete!** Checked **{stats['scanned']}** Roblox experiences and posted **{stats['posted']}** new discovery embeds.",
+        ephemeral=True,
+    )
 
 
 if __name__ == "__main__":
-    if not TOKEN or TOKEN == "PASTE_YOUR_BOT_TOKEN_HERE":
-        raise RuntimeError(
-            "DISCORD_TOKEN is missing. Add it to .env or your hosting environment."
-        )
-    bot.run(TOKEN)
+    bot.run(DISCORD_TOKEN)
