@@ -24,6 +24,9 @@ from tickets import TicketCog, TicketControlsView, TicketPanelView
 from talenthub import (
     ApplicationReviewView,
     ApplicationSelectView,
+    EternalRoleSelectView,
+    ETERNAL_GUILD_ID,
+    ETERNAL_TEAM_ROLE,
     TALENTHUB_GUILD_ID,
     TalentHubManager,
 )
@@ -39,6 +42,7 @@ DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 if not DISCORD_TOKEN:
     raise RuntimeError("DISCORD_TOKEN is missing. Add it to .env or your hosting environment.")
 
+MAIN_GUILD_ID = 1585857401406623777
 ROLE_TRIAL = "Trial"
 ROLE_ACCESS = "Game Bot Access"
 ROLE_TRAINER = "Trainer"
@@ -84,6 +88,8 @@ class GoBigBot(commands.Bot):
         self.talenthub = TalentHubManager(self)
         self.add_view(ApplicationSelectView(self.talenthub))
         self.add_view(ApplicationReviewView(self.talenthub))
+        self.add_view(EternalRoleSelectView())
+        await self.talenthub.oauth.start()
 
         await self.add_cog(ScoutingCog(self))
         await self.add_cog(AdminCommandsCog(self))
@@ -101,11 +107,20 @@ class GoBigBot(commands.Bot):
             self.daily_staff_report_loop.start()
 
     async def close(self) -> None:
+        if self.talenthub:
+            await self.talenthub.oauth.close()
         if self.http_session and not self.http_session.closed:
             await self.http_session.close()
         await super().close()
 
     async def ensure_guild_setup(self, guild: discord.Guild) -> None:
+        if guild.id != MAIN_GUILD_ID:
+            logger.warning(
+                "Skipping Game Bot channel setup for non-main guild %s (%s)",
+                guild.name,
+                guild.id,
+            )
+            return
         cfg = await db.get_guild_config(guild.id) or {}
 
         async def get_or_create_role(role_id_key: str, role_name: str) -> discord.Role:
@@ -166,23 +181,42 @@ class GoBigBot(commands.Bot):
 
     async def on_member_join(self, member: discord.Member) -> None:
         try:
-            await self.ensure_guild_setup(member.guild)
-            cfg = await db.get_guild_config(member.guild.id) or {}
-            trial_role = member.guild.get_role(cfg.get("trial_role_id") or 0)
-            community_role = discord.utils.get(
-                member.guild.roles,
-                name=ROLE_COMMUNITY,
-            )
-            roles = [
-                role
-                for role in (trial_role, community_role)
-                if role is not None and role not in member.roles
-            ]
-            if roles:
-                await member.add_roles(
-                    *roles,
-                    reason="Automatic new-member roles",
+            if member.guild.id == ETERNAL_GUILD_ID:
+                team_role = discord.utils.get(
+                    member.guild.roles,
+                    name=ETERNAL_TEAM_ROLE,
                 )
+                if team_role is None:
+                    team_role = await member.guild.create_role(
+                        name=ETERNAL_TEAM_ROLE,
+                        hoist=True,
+                        mentionable=False,
+                        reason="GoBig Eternal automatic member role",
+                    )
+                if team_role and team_role not in member.roles:
+                    await member.add_roles(
+                        team_role,
+                        reason="Automatic GoBig Eternal team role",
+                    )
+                return
+
+            if member.guild.id == MAIN_GUILD_ID:
+                cfg = await db.get_guild_config(member.guild.id) or {}
+                trial_role = member.guild.get_role(cfg.get("trial_role_id") or 0)
+                community_role = discord.utils.get(
+                    member.guild.roles,
+                    name=ROLE_COMMUNITY,
+                )
+                roles = [
+                    role
+                    for role in (trial_role, community_role)
+                    if role is not None and role not in member.roles
+                ]
+                if roles:
+                    await member.add_roles(
+                        *roles,
+                        reason="Automatic new-member roles",
+                    )
             if self.talenthub and member.guild.id == TALENTHUB_GUILD_ID:
                 await self.talenthub.welcome_member(member)
         except discord.Forbidden:
@@ -220,6 +254,8 @@ class GoBigBot(commands.Bot):
                     continue
 
                 for guild in self.guilds:
+                    if guild.id != MAIN_GUILD_ID:
+                        continue
                     cfg = await db.get_guild_config(guild.id)
                     if not cfg:
                         continue
@@ -289,6 +325,8 @@ class GoBigBot(commands.Bot):
     @tasks.loop(time=datetime.time(hour=0, minute=5, tzinfo=datetime.timezone.utc))
     async def daily_staff_report_loop(self) -> None:
         for guild in self.guilds:
+            if guild.id != MAIN_GUILD_ID:
+                continue
             try:
                 await post_daily_reports(guild)
             except Exception:
@@ -307,11 +345,16 @@ async def on_ready() -> None:
     logger.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
     for guild in bot.guilds:
         try:
-            await bot.ensure_guild_setup(guild)
-            if bot.ticket_cog:
-                await bot.ticket_cog.ensure_panel(guild)
-            if bot.talenthub and guild.id == TALENTHUB_GUILD_ID:
+            if guild.id == MAIN_GUILD_ID:
+                await bot.ensure_guild_setup(guild)
+                if bot.ticket_cog:
+                    await bot.ticket_cog.ensure_panel(guild)
+            elif bot.talenthub and guild.id == TALENTHUB_GUILD_ID:
                 await bot.talenthub.ensure_panels(guild)
+            elif bot.talenthub and guild.id == ETERNAL_GUILD_ID:
+                await bot.talenthub.ensure_eternal_setup(guild)
+            else:
+                continue
             bot.tree.copy_global_to(guild=guild)
             await bot.tree.sync(guild=guild)
             logger.info("Synced slash commands to %s", guild.name)
@@ -321,11 +364,16 @@ async def on_ready() -> None:
 
 @bot.event
 async def on_guild_join(guild: discord.Guild) -> None:
-    await bot.ensure_guild_setup(guild)
-    if bot.ticket_cog:
-        await bot.ticket_cog.ensure_panel(guild)
-    if bot.talenthub and guild.id == TALENTHUB_GUILD_ID:
+    if guild.id == MAIN_GUILD_ID:
+        await bot.ensure_guild_setup(guild)
+        if bot.ticket_cog:
+            await bot.ticket_cog.ensure_panel(guild)
+    elif bot.talenthub and guild.id == TALENTHUB_GUILD_ID:
         await bot.talenthub.ensure_panels(guild)
+    elif bot.talenthub and guild.id == ETERNAL_GUILD_ID:
+        await bot.talenthub.ensure_eternal_setup(guild)
+    else:
+        return
     bot.tree.copy_global_to(guild=guild)
     await bot.tree.sync(guild=guild)
 

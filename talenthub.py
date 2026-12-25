@@ -1,18 +1,62 @@
+import asyncio
 import logging
+import os
 import re
+import secrets
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlencode, urlparse
 
 import discord
 import aiosqlite
+import aiohttp
+from aiohttp import web
 
 import database as db
 
 logger = logging.getLogger("gobig.talenthub")
 
 TALENTHUB_GUILD_ID = 1556737624956211280
+ETERNAL_GUILD_ID = 1586097007116943423
+
+ETERNAL_TEAM_ROLE = "GoBig Team"
+ETERNAL_PING_ROLES = (
+    "Scripter",
+    "Full Stack AI Developer",
+    "GFX",
+    "VFX",
+    "Live Ops Producer",
+)
+
+OPEN_POSITIONS = (
+    (
+        "🔎 Scout",
+        "Find promising Roblox experiences, research their potential, and make "
+        "professional first contact with creators. Scouts must communicate "
+        "honestly, respect creators' boundaries, and never promise a deal on "
+        "GoBig's behalf.",
+    ),
+    (
+        "👑 Lead Scout",
+        "Support and coach the scouting team, help maintain consistent outreach "
+        "standards, and organize promising leads for review. Prior scouting or "
+        "team leadership experience is helpful.",
+    ),
+    (
+        "🛠️ Developer",
+        "We welcome portfolio-based applications across scripting, full-stack "
+        "development, GFX, VFX, and related game-development skills. Share your "
+        "specific discipline and examples of your work.",
+    ),
+    (
+        "📈 Live Ops Producer",
+        "Coordinate live game updates, schedules, communication, and collaboration "
+        "between creators and development teams. Share relevant production or "
+        "live-operations experience.",
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -282,6 +326,334 @@ class ApplicationSelectView(discord.ui.View):
         )
 
 
+class EternalRoleSelectView(discord.ui.View):
+    def __init__(self) -> None:
+        super().__init__(timeout=None)
+        self.add_item(
+            discord.ui.Select(
+                placeholder="Choose roles to toggle on or off",
+                min_values=1,
+                max_values=len(ETERNAL_PING_ROLES),
+                custom_id="gobig_eternal_ping_roles",
+                options=[
+                    discord.SelectOption(
+                        label=role_name,
+                        value=role_name,
+                        description=f"Toggle the {role_name} ping role",
+                    )
+                    for role_name in ETERNAL_PING_ROLES
+                ],
+            )
+        )
+        self.children[0].callback = self.toggle_roles
+
+    async def toggle_roles(self, interaction: discord.Interaction) -> None:
+        if not interaction.guild or interaction.guild.id != ETERNAL_GUILD_ID:
+            await interaction.response.send_message(
+                "This role menu is only available in GoBig Eternal.",
+                ephemeral=True,
+            )
+            return
+        selected = interaction.data.get("values", [])
+        roles = [
+            discord.utils.get(interaction.guild.roles, name=role_name)
+            for role_name in selected
+        ]
+        missing = [
+            role_name
+            for role_name, role in zip(selected, roles)
+            if role is None
+        ]
+        if missing:
+            await interaction.response.send_message(
+                f"These roles are not set up yet: {', '.join(missing)}.",
+                ephemeral=True,
+            )
+            return
+        current_roles = set(interaction.user.roles)
+        add_roles = [role for role in roles if role not in current_roles]
+        remove_roles = [role for role in roles if role in current_roles]
+        try:
+            if add_roles:
+                await interaction.user.add_roles(
+                    *add_roles,
+                    reason="Member selected GoBig Eternal ping roles",
+                )
+            if remove_roles:
+                await interaction.user.remove_roles(
+                    *remove_roles,
+                    reason="Member deselected GoBig Eternal ping roles",
+                )
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                "I couldn't update your roles. Ask an admin to move the bot's role above the ping roles.",
+                ephemeral=True,
+            )
+            return
+        changes = []
+        if add_roles:
+            changes.append("added " + ", ".join(role.mention for role in add_roles))
+        if remove_roles:
+            changes.append("removed " + ", ".join(role.mention for role in remove_roles))
+        await interaction.response.send_message(
+            "✅ Updated your ping roles: " + "; ".join(changes) + ".",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+class OAuthJoinFlow:
+    STATE_TTL_SECONDS = 1800
+
+    def __init__(self, manager: "TalentHubManager") -> None:
+        self.manager = manager
+        self.client_id = os.getenv("DISCORD_CLIENT_ID", "").strip()
+        self.client_secret = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
+        self.redirect_uri = os.getenv("DISCORD_REDIRECT_URI", "").strip()
+        self.pending_states: dict[str, dict[str, int]] = {}
+        self.runner: web.AppRunner | None = None
+
+    @property
+    def ready(self) -> bool:
+        parsed = urlparse(self.redirect_uri)
+        return bool(
+            self.client_id
+            and self.client_secret
+            and parsed.scheme == "https"
+            and parsed.hostname
+            and parsed.path
+        )
+
+    def authorization_url(self, user_id: int, application_id: int) -> str:
+        if not self.ready:
+            raise RuntimeError("Discord OAuth settings are incomplete")
+        now = int(time.time())
+        self.pending_states = {
+            key: value
+            for key, value in self.pending_states.items()
+            if now - value["created_ts"] <= self.STATE_TTL_SECONDS
+        }
+        state = secrets.token_urlsafe(32)
+        self.pending_states[state] = {
+            "user_id": user_id,
+            "application_id": application_id,
+            "created_ts": now,
+        }
+        query = urlencode(
+            {
+                "client_id": self.client_id,
+                "redirect_uri": self.redirect_uri,
+                "response_type": "code",
+                "scope": "identify guilds.join",
+                "state": state,
+            }
+        )
+        return f"https://discord.com/oauth2/authorize?{query}"
+
+    async def start(self) -> None:
+        if not self.ready:
+            logger.warning(
+                "Developer cross-server joining is disabled: configure "
+                "DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, and DISCORD_REDIRECT_URI"
+            )
+            return
+        callback_path = urlparse(self.redirect_uri).path
+        application = web.Application()
+        application.router.add_get(callback_path, self.handle_callback)
+        self.runner = web.AppRunner(application)
+        await self.runner.setup()
+        site = web.TCPSite(
+            self.runner,
+            host=os.getenv("OAUTH_BIND_HOST", "0.0.0.0"),
+            port=int(os.getenv("OAUTH_PORT", "8080")),
+        )
+        await site.start()
+        logger.info("Discord OAuth callback listening on %s", callback_path)
+
+    async def close(self) -> None:
+        if self.runner:
+            await self.runner.cleanup()
+            self.runner = None
+
+    async def handle_callback(self, request: web.Request) -> web.Response:
+        if request.query.get("error"):
+            return web.Response(
+                text="Authorization was cancelled. You can close this page.",
+                content_type="text/plain",
+            )
+        state = request.query.get("state", "")
+        pending = self.pending_states.pop(state, None)
+        if (
+            not pending
+            or int(time.time()) - pending["created_ts"] > self.STATE_TTL_SECONDS
+        ):
+            return web.Response(
+                text="This authorization link expired. Contact TalentHub staff for a new one.",
+                status=400,
+                content_type="text/plain",
+            )
+        code = request.query.get("code")
+        if not code:
+            return web.Response(
+                text="Discord did not return an authorization code.",
+                status=400,
+                content_type="text/plain",
+            )
+
+        bot = self.manager.bot
+        session = getattr(bot, "http_session", None)
+        if session is None or session.closed:
+            return web.Response(
+                text="The bot is restarting. Please ask TalentHub staff for a new authorization link.",
+                status=503,
+                content_type="text/plain",
+            )
+        try:
+            async with session.post(
+                "https://discord.com/api/v10/oauth2/token",
+                data={
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": self.redirect_uri,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            ) as response:
+                token_data = await response.json()
+                if response.status != 200:
+                    logger.error("Discord OAuth token exchange failed: HTTP %s", response.status)
+                    return web.Response(
+                        text="Discord authorization could not be verified. Contact TalentHub staff.",
+                        status=502,
+                        content_type="text/plain",
+                    )
+            access_token = token_data.get("access_token")
+            if not access_token:
+                return web.Response(
+                    text="Discord did not provide an access token.",
+                    status=502,
+                    content_type="text/plain",
+                )
+            async with session.get(
+                "https://discord.com/api/v10/users/@me",
+                headers={"Authorization": f"Bearer {access_token}"},
+            ) as response:
+                user_data = await response.json()
+                if response.status != 200:
+                    return web.Response(
+                        text="Discord could not verify your account. Contact TalentHub staff.",
+                        status=502,
+                        content_type="text/plain",
+                    )
+            if str(user_data.get("id")) != str(pending["user_id"]):
+                return web.Response(
+                    text="Please authorize with the same Discord account that submitted the approved application.",
+                    status=403,
+                    content_type="text/plain",
+                )
+            application = await db.get_talent_application(
+                pending["application_id"]
+            )
+            if (
+                not application
+                or application["status"] != "approved"
+                or application["application_type"] != "developer"
+                or application["applicant_id"] != pending["user_id"]
+            ):
+                return web.Response(
+                    text="This developer approval is no longer active. Contact TalentHub staff.",
+                    status=403,
+                    content_type="text/plain",
+                )
+            guild = bot.get_guild(ETERNAL_GUILD_ID)
+            if guild is None:
+                return web.Response(
+                    text="GoBig Eternal is unavailable. Contact TalentHub staff.",
+                    status=503,
+                    content_type="text/plain",
+                )
+            team_role = discord.utils.get(guild.roles, name=ETERNAL_TEAM_ROLE)
+            if team_role is None:
+                return web.Response(
+                    text="The GoBig Eternal team role is not configured yet. Contact staff.",
+                    status=503,
+                    content_type="text/plain",
+                )
+            member = guild.get_member(pending["user_id"])
+            if member is None:
+                try:
+                    member = await guild.fetch_member(pending["user_id"])
+                except discord.NotFound:
+                    member = None
+            if member:
+                await member.add_roles(
+                    team_role,
+                    reason="Approved developer joined GoBig Eternal",
+                )
+            else:
+                bot_token = os.getenv("DISCORD_TOKEN", "").strip()
+                if not bot_token:
+                    return web.Response(
+                        text="The bot's server authorization is not configured.",
+                        status=503,
+                        content_type="text/plain",
+                    )
+                async with session.put(
+                    f"https://discord.com/api/v10/guilds/{ETERNAL_GUILD_ID}/members/{pending['user_id']}",
+                    headers={"Authorization": f"Bot {bot_token}"},
+                    json={
+                        "access_token": access_token,
+                        "roles": [str(team_role.id)],
+                    },
+                ) as response:
+                    if response.status not in (200, 201, 204):
+                        body = await response.text()
+                        logger.error(
+                            "Discord guilds.join failed for user %s: HTTP %s %s",
+                            pending["user_id"],
+                            response.status,
+                            body[:500],
+                        )
+                        return web.Response(
+                            text="Discord could not add you to GoBig Eternal. Contact staff for help.",
+                            status=502,
+                            content_type="text/plain",
+                        )
+            talenthub_guild = bot.get_guild(TALENTHUB_GUILD_ID)
+            application_channel = (
+                talenthub_guild.get_channel(application["channel_id"])
+                if talenthub_guild
+                else None
+            )
+            if isinstance(application_channel, discord.TextChannel):
+                try:
+                    await application_channel.send(
+                        f"✅ <@{pending['user_id']}> authorized and joined GoBig Eternal.",
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                except discord.HTTPException:
+                    logger.exception(
+                        "Could not post Eternal join confirmation for application %s",
+                        pending["application_id"],
+                    )
+        except (aiohttp.ClientError, discord.HTTPException, aiosqlite.Error, ValueError):
+            logger.exception(
+                "Discord OAuth join failed for approved developer %s",
+                pending["user_id"],
+            )
+            return web.Response(
+                text="The GoBig join could not be completed. Contact TalentHub staff.",
+                status=502,
+                content_type="text/plain",
+            )
+
+        return web.Response(
+            text="Authorization complete! You have joined GoBig Eternal. You may close this page.",
+            content_type="text/plain",
+        )
+
+
 class ApplicationReviewView(discord.ui.View):
     def __init__(self, manager: "TalentHubManager") -> None:
         super().__init__(timeout=None)
@@ -317,6 +689,14 @@ class ApplicationReviewView(discord.ui.View):
             )
             return
         application_type = APPLICATIONS_BY_KEY[application["application_type"]]
+        if application_type.key == "developer" and not self.manager.oauth_ready:
+            await interaction.response.send_message(
+                "Developer applications require the Discord OAuth join flow. "
+                "Set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and "
+                "`DISCORD_REDIRECT_URI` before approving.",
+                ephemeral=True,
+            )
+            return
         role = discord.utils.get(
             interaction.guild.roles, name=application_type.role_name
         )
@@ -364,6 +744,39 @@ class ApplicationReviewView(discord.ui.View):
                 f"🎉 {member.mention}, your **{application_type.title}** was approved "
                 f"and you received {role.mention}."
             )
+        if application_type.key == "developer":
+            try:
+                authorization_url = self.manager.create_oauth_url(
+                    member.id,
+                    application["application_id"],
+                )
+                await member.send(
+                    "Your Developer application was approved! To join **GoBig Eternal**, "
+                    "authorize the GoBig bot on Discord. This consent step is required "
+                    "by Discord; it will only add your account to the approved studio server.\n"
+                    f"{authorization_url}"
+                )
+            except discord.HTTPException:
+                logger.exception(
+                    "Could not DM approved developer %s the Eternal authorization link",
+                    member.id,
+                )
+                authorization_url = self.manager.create_oauth_url(
+                    member.id,
+                    application["application_id"],
+                )
+                if isinstance(interaction.channel, discord.TextChannel):
+                    try:
+                        await interaction.channel.send(
+                            f"{member.mention}, I couldn't DM you. Use this private "
+                            f"authorization link to join GoBig Eternal:\n{authorization_url}",
+                            allowed_mentions=discord.AllowedMentions(users=True),
+                        )
+                    except discord.HTTPException:
+                        logger.exception(
+                            "Could not send approved developer %s their OAuth link",
+                            member.id,
+                        )
 
     @discord.ui.button(
         label="Deny",
@@ -403,6 +816,14 @@ class TalentHubManager:
     def __init__(self, bot: discord.Client) -> None:
         self.bot = bot
         self.pending_forms: dict[str, dict[str, Any]] = {}
+        self.oauth = OAuthJoinFlow(self)
+
+    @property
+    def oauth_ready(self) -> bool:
+        return self.oauth.ready
+
+    def create_oauth_url(self, user_id: int, application_id: int) -> str:
+        return self.oauth.authorization_url(user_id, application_id)
 
     @staticmethod
     def _find_channel(guild: discord.Guild, term: str) -> discord.TextChannel | None:
@@ -455,6 +876,149 @@ class TalentHubManager:
             welcome_channel.id,
             apply_channel.id,
             message.id,
+        )
+        await self.ensure_open_positions(guild)
+
+    async def ensure_open_positions(self, guild: discord.Guild) -> None:
+        channel = self._find_channel(guild, "open-position")
+        if channel is None:
+            logger.error("TalentHub #open-position channel missing in guild %s", guild.id)
+            return
+        cfg = await db.get_guild_config(guild.id) or {}
+        message = None
+        message_id = cfg.get("open_positions_message_id")
+        if message_id:
+            try:
+                message = await channel.fetch_message(message_id)
+            except discord.NotFound:
+                message = None
+        embed = discord.Embed(
+            title="GoBig Studios — Open Positions",
+            description=(
+                "We’re building a collaborative team around discovering, developing, "
+                "and growing Roblox experiences. We’re currently welcoming applications "
+                "for the roles below. Choose **#apply** to submit your application; "
+                "include honest answers and examples of relevant work."
+            ),
+            color=discord.Color.gold(),
+        )
+        for title, details in OPEN_POSITIONS:
+            embed.add_field(name=title, value=details, inline=False)
+        embed.set_footer(
+            text="All applications are reviewed by the GoBig Studios team. No deal or position is guaranteed."
+        )
+        if message is None:
+            message = await channel.send(embed=embed)
+        else:
+            await message.edit(embed=embed)
+        await db.set_talenthub_server_panels(
+            guild.id,
+            open_positions_message_id=message.id,
+        )
+
+    async def ensure_eternal_setup(self, guild: discord.Guild) -> None:
+        if guild.id != ETERNAL_GUILD_ID:
+            return
+        team_role = None
+        for name in (ETERNAL_TEAM_ROLE, *ETERNAL_PING_ROLES):
+            role = discord.utils.get(guild.roles, name=name)
+            if role is None:
+                role = await guild.create_role(
+                    name=name,
+                    hoist=name == ETERNAL_TEAM_ROLE,
+                    mentionable=False,
+                    reason="GoBig Eternal role setup",
+                )
+            elif name == ETERNAL_TEAM_ROLE and not role.hoist:
+                await role.edit(
+                    hoist=True,
+                    reason="Display the GoBig Eternal team role separately",
+                )
+            if name == ETERNAL_TEAM_ROLE:
+                team_role = role
+
+        if team_role is None:
+            raise RuntimeError("Failed to create or find the GoBig Team role")
+        members = guild.members
+        if guild.member_count and len(members) < guild.member_count:
+            members = await guild.chunk(cache=True)
+        missing_team_role = [
+            member
+            for member in members
+            if not member.bot and team_role not in member.roles
+        ]
+        semaphore = asyncio.Semaphore(5)
+
+        async def assign_team_role(member: discord.Member) -> None:
+            async with semaphore:
+                try:
+                    await member.add_roles(
+                        team_role,
+                        reason="Ensure GoBig Eternal team role",
+                    )
+                except discord.HTTPException:
+                    logger.exception(
+                        "Could not assign GoBig Team to member %s in guild %s",
+                        member.id,
+                        guild.id,
+                    )
+
+        if missing_team_role:
+            await asyncio.gather(
+                *(assign_team_role(member) for member in missing_team_role)
+            )
+            logger.info(
+                "Assigned GoBig Team to %s existing members in guild %s",
+                len(missing_team_role),
+                guild.id,
+            )
+
+        channel = self._find_channel(guild, "role-select")
+        if channel is None:
+            channel = self._find_channel(guild, "ping-roles")
+        if channel is None:
+            category = discord.utils.find(
+                lambda item: isinstance(item, discord.CategoryChannel)
+                and "development" in item.name.lower(),
+                guild.categories,
+            )
+            channel = await guild.create_text_channel(
+                "role-select",
+                category=category,
+                topic="Choose the GoBig team skill roles you want pings for.",
+                reason="GoBig Eternal self-assignable role menu",
+            )
+
+        cfg = await db.get_guild_config(guild.id) or {}
+        message = None
+        message_id = cfg.get("eternal_role_panel_message_id")
+        if message_id:
+            try:
+                message = await channel.fetch_message(message_id)
+            except discord.NotFound:
+                message = None
+        embed = discord.Embed(
+            title="GoBig Eternal — Team & Ping Roles",
+            description=(
+                f"Every member receives **{ETERNAL_TEAM_ROLE}** when they join. "
+                "Use the menu below to add or remove the skill roles you want "
+                "to be pinged for. Selecting a role toggles it."
+            ),
+            color=discord.Color.gold(),
+        )
+        embed.add_field(
+            name="Available pings",
+            value=", ".join(ETERNAL_PING_ROLES),
+            inline=False,
+        )
+        if message is None:
+            message = await channel.send(embed=embed, view=EternalRoleSelectView())
+        else:
+            await message.edit(embed=embed, view=EternalRoleSelectView())
+        await db.set_talenthub_server_panels(
+            guild.id,
+            eternal_role_channel_id=channel.id,
+            eternal_role_panel_message_id=message.id,
         )
 
     async def welcome_member(self, member: discord.Member) -> None:

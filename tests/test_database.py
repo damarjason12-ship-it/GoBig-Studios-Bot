@@ -79,6 +79,11 @@ class DatabaseMigrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ticket_panel_message_id", {
             row[1] for row in await self._columns("guild_config")
         })
+        config_columns = {
+            row[1] for row in await self._columns("guild_config")
+        }
+        self.assertIn("open_positions_message_id", config_columns)
+        self.assertIn("eternal_role_panel_message_id", config_columns)
         self.assertTrue({"scout_events", "exam_attempts", "tickets"} <= tables)
 
     async def test_existing_rosearch_database_is_preferred_and_preserved(self) -> None:

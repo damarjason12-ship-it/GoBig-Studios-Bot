@@ -46,7 +46,10 @@ async def init_db() -> None:
                 thread_maker_channel_id INTEGER,
                 welcome_channel_id INTEGER,
                 apply_channel_id INTEGER,
-                apply_panel_message_id INTEGER
+                apply_panel_message_id INTEGER,
+                open_positions_message_id INTEGER,
+                eternal_role_panel_message_id INTEGER,
+                eternal_role_channel_id INTEGER
             )
         """)
 
@@ -161,6 +164,9 @@ async def init_db() -> None:
                 "welcome_channel_id": "INTEGER",
                 "apply_channel_id": "INTEGER",
                 "apply_panel_message_id": "INTEGER",
+                "open_positions_message_id": "INTEGER",
+                "eternal_role_panel_message_id": "INTEGER",
+                "eternal_role_channel_id": "INTEGER",
             },
             "games": {
                 "universe_id": "INTEGER",
@@ -1265,3 +1271,20 @@ async def delete_unsubmitted_talent_application(application_id: int) -> None:
             (application_id,),
         )
         await db.commit()
+
+
+async def set_talenthub_server_panels(
+    guild_id: int,
+    open_positions_message_id: Optional[int] = None,
+    eternal_role_channel_id: Optional[int] = None,
+    eternal_role_panel_message_id: Optional[int] = None,
+) -> None:
+    updates = {}
+    if open_positions_message_id is not None:
+        updates["open_positions_message_id"] = open_positions_message_id
+    if eternal_role_channel_id is not None:
+        updates["eternal_role_channel_id"] = eternal_role_channel_id
+    if eternal_role_panel_message_id is not None:
+        updates["eternal_role_panel_message_id"] = eternal_role_panel_message_id
+    if updates:
+        await upsert_guild_config(guild_id, **updates)
