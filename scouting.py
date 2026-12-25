@@ -1,3 +1,4 @@
+import logging
 import re
 import aiohttp
 import discord
@@ -6,13 +7,14 @@ from discord.ext import commands
 from typing import Optional
 
 import database as db
-from embeds import get_scout_rank
+from embeds import build_discovery_embed, get_scout_rank
 from scouting_views import (
     AdminProofReviewView,
     ThreadActionsView,
 )
 
 ROBLOX_URL_RE = re.compile(r"roblox\.com/games/(\d+)", re.IGNORECASE)
+logger = logging.getLogger("gobig.scouting")
 
 
 def has_scout_access(member: discord.Member, cfg: dict) -> bool:
@@ -36,7 +38,8 @@ async def resolve_place_to_game(session: aiohttp.ClientSession, place_id: int) -
             uid = data.get("universeId")
             if not uid:
                 return None
-    except Exception:
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        logger.exception("Could not resolve Roblox place ID %s", place_id)
         return None
 
     from roblox_scanner import RobloxScanner
@@ -71,10 +74,10 @@ def build_thread_welcome(game: dict, scout: discord.Member, expires_ts: int) -> 
         description=(
             "**1️⃣ Initial Message (Copy & Send):**\n"
             f"```Hey, hope you're doing well!\n\nI'm reaching out from GoBig Studios with a business inquiry regarding your game.\n\n{roblox_url}\n\nLet me know when you're free to chat!\n\n— GoBig Studios```"
-            "**2️⃣ When Owner Responds:**\n"
-            "```Would you be open to talking about a potential deal?\n\nWe could:\n• Buy a percentage of the game\n• Fully buy out the game\n• Partner with you and manage LiveOps for a percentage\n\nIf you're open to hearing an offer, add me back and we can make a group chat. We'd just need to look at some of the stats first.```"
-            "**3️⃣ Follow-Up (After 1–3 Days):**\n"
-            "```Hey! Just following up. Would you be open to discussing a potential deal regarding your game?```"
+            "\n\n**2️⃣ When Owner Responds:**\n"
+            f"```Would you be open to talking about a potential deal for {clean_name}?\n\nGame: {roblox_url}\n\nWe could:\n• Buy a percentage of the game\n• Fully buy out the game\n• Partner with you and manage LiveOps for a percentage\n\nIf you're open to hearing an offer, add me back and we can make a group chat. We'd just need to look at some of the stats first.```"
+            "\n\n**3️⃣ Follow-Up (After 1–3 Days):**\n"
+            f"```Hey! Just following up about {clean_name}. Would you be open to discussing a potential deal?\n\nGame: {roblox_url}```"
             f"**Group Chat Name Format:** `{clean_name} x GOBIG`"
         ),
         color=discord.Color.dark_teal(),
@@ -142,10 +145,19 @@ class ClaimButtonView(discord.ui.View):
             if not member.bot and member.guild_permissions.administrator and member.id != interaction.user.id:
                 try:
                     await thread.add_user(member)
-                except Exception:
-                    pass
+                except discord.HTTPException:
+                    logger.exception("Could not add admin %s to claim thread %s", member.id, thread.id)
 
-        claim_id = await db.create_claim(interaction.guild.id, universe_id, interaction.user.id, thread.id)
+        claim_id = await db.create_claim(
+            interaction.guild.id, universe_id, interaction.user.id, thread.id
+        )
+        if claim_id is None:
+            await thread.delete(reason="Another scout claimed this game concurrently")
+            await interaction.followup.send(
+                "⚠️ This game was just claimed by another scout.",
+                ephemeral=True,
+            )
+            return
         claim = await db.get_claim(claim_id)
         embeds = build_thread_welcome(game, interaction.user, claim["expires_ts"])
         await thread.send(content=f"{interaction.user.mention} — Your private scouting thread is ready!", embeds=embeds, view=ThreadActionsView())
@@ -154,6 +166,45 @@ class ClaimButtonView(discord.ui.View):
             f"✅ **Claimed!** Open your private scouting thread here: {thread.mention}",
             ephemeral=True,
         )
+
+    @discord.ui.button(
+        label="Toggle Priority",
+        style=discord.ButtonStyle.secondary,
+        emoji="⭐",
+        custom_id="gobig_priority_toggle",
+    )
+    async def priority_toggle_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not interaction.guild or not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("❌ Admins only.", ephemeral=True)
+            return
+        if not interaction.message or not interaction.message.embeds:
+            await interaction.response.send_message("❌ Game embed not found.", ephemeral=True)
+            return
+        embed = interaction.message.embeds[0]
+        match = re.search(r"Universe ID:\*\*\s*`(\d+)`", embed.description or "")
+        if not match:
+            await interaction.response.send_message("❌ Universe ID not found.", ephemeral=True)
+            return
+        universe_id = int(match.group(1))
+        game = await db.get_game(universe_id)
+        if not game:
+            await interaction.response.send_message("❌ Game data not found.", ephemeral=True)
+            return
+
+        is_priority = not bool(game.get("is_priority"))
+        await db.set_game_priority(universe_id, int(is_priority))
+        game["is_priority"] = int(is_priority)
+        footer = embed.footer.text or ""
+        channel_type = next(
+            (kind for kind in ("new-games", "rising-games", "games") if kind in footer),
+            "games",
+        )
+        updated = build_discovery_embed(
+            game, await db.get_ccu_stats(universe_id), channel_type=channel_type
+        )
+        await interaction.response.edit_message(embed=updated, view=self)
 
 
 class ScoutingCog(commands.Cog):
@@ -208,10 +259,19 @@ class ScoutingCog(commands.Cog):
             if not member.bot and member.guild_permissions.administrator and member.id != interaction.user.id:
                 try:
                     await thread.add_user(member)
-                except Exception:
-                    pass
+                except discord.HTTPException:
+                    logger.exception("Could not add admin %s to manual thread %s", member.id, thread.id)
 
-        claim_id = await db.create_claim(interaction.guild.id, game["universe_id"], interaction.user.id, thread.id)
+        claim_id = await db.create_claim(
+            interaction.guild.id, game["universe_id"], interaction.user.id, thread.id
+        )
+        if claim_id is None:
+            await thread.delete(reason="Another scout claimed this game concurrently")
+            await interaction.followup.send(
+                "⚠️ This game was just claimed by another scout.",
+                ephemeral=True,
+            )
+            return
         claim = await db.get_claim(claim_id)
         embeds = build_thread_welcome(game, interaction.user, claim["expires_ts"])
         await thread.send(content=f"{interaction.user.mention} — Manual scouting thread created!", embeds=embeds, view=ThreadActionsView())
@@ -230,12 +290,18 @@ class ScoutingCog(commands.Cog):
         lines = []
         for idx, r in enumerate(rows, start=1):
             rank_name = get_scout_rank(r["sp"])
-            total_attempts = r["verified_count"] + r["expired_count"]
-            rel = (r["verified_count"] / total_attempts * 100.0) if total_attempts > 0 else 100.0
+            total_attempts = (
+                r["verified_count"] + r["expired_count"] + r["rejected_count"]
+            )
+            reliability = (
+                f"{r['verified_count'] / total_attempts * 100.0:.1f}%"
+                if total_attempts
+                else "N/A"
+            )
             avg_score = (r["total_score_sum"] / r["verified_count"]) if r["verified_count"] > 0 else 0.0
             lines.append(
                 f"**{idx}. <@{r['user_id']}>** — **{r['sp']:,} SP** | Rank: **{rank_name}**\n"
-                f"Verified: `{r['verified_count']}` · Avg Score: `{avg_score:.1f}` · Reliability: `{rel:.1f}%` · Streak: `{r['streak_weeks']}w`"
+                f"Verified: `{r['verified_count']}` · Avg Score: `{avg_score:.1f}` · Reliability: `{reliability}` · Streak: `{r['streak_weeks']}w`"
             )
 
         embed = discord.Embed(
@@ -246,9 +312,9 @@ class ScoutingCog(commands.Cog):
         embed.set_footer(text="SP is awarded only after Admin outreach verification.")
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="stats", description="View scouting stats for yourself or another scout")
-    @app_commands.describe(member="Optional scout to inspect")
-    async def stats_cmd(self, interaction: discord.Interaction, member: Optional[discord.Member] = None) -> None:
+    async def _send_profile(
+        self, interaction: discord.Interaction, member: Optional[discord.Member]
+    ) -> None:
         if not interaction.guild:
             return
         target = member or interaction.user
@@ -258,8 +324,14 @@ class ScoutingCog(commands.Cog):
             return
 
         rank_name = get_scout_rank(r["sp"])
-        total_attempts = r["verified_count"] + r["expired_count"]
-        rel = (r["verified_count"] / total_attempts * 100.0) if total_attempts > 0 else 100.0
+        total_attempts = (
+            r["verified_count"] + r["expired_count"] + r["rejected_count"]
+        )
+        reliability = (
+            f"{r['verified_count'] / total_attempts * 100.0:.1f}%"
+            if total_attempts
+            else "N/A"
+        )
         avg_score = (r["total_score_sum"] / r["verified_count"]) if r["verified_count"] > 0 else 0.0
 
         embed = discord.Embed(
@@ -270,12 +342,26 @@ class ScoutingCog(commands.Cog):
                 f"**Interested Owners / GCs:** `{r['interested_count']}`\n"
                 f"**Expired Claims:** `{r['expired_count']}`\n"
                 f"**Average Discovery Score:** `{avg_score:.1f}` (`80+`: {r['score_80_plus']} | `90+`: {r['score_90_plus']})\n"
-                f"**Reliability:** `{rel:.1f}%`\n"
+                f"**Reliability:** `{reliability}`\n"
                 f"**Weekly Streak:** `{r['streak_weeks']} weeks` (Best: `{r['best_streak_weeks']}`)"
             ),
             color=discord.Color.blurple(),
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="stats", description="View scouting stats for yourself or another scout")
+    @app_commands.describe(member="Optional scout to inspect")
+    async def stats_cmd(
+        self, interaction: discord.Interaction, member: Optional[discord.Member] = None
+    ) -> None:
+        await self._send_profile(interaction, member)
+
+    @app_commands.command(name="profile", description="View your Scout Points profile")
+    @app_commands.describe(member="Optional scout to inspect")
+    async def profile_cmd(
+        self, interaction: discord.Interaction, member: Optional[discord.Member] = None
+    ) -> None:
+        await self._send_profile(interaction, member)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -317,10 +403,19 @@ class ScoutingCog(commands.Cog):
             if not member.bot and member.guild_permissions.administrator and member.id != message.author.id:
                 try:
                     await thread.add_user(member)
-                except Exception:
-                    pass
+                except discord.HTTPException:
+                    logger.exception("Could not add admin %s to scouting thread %s", member.id, thread.id)
 
-        claim_id = await db.create_claim(message.guild.id, game["universe_id"], message.author.id, thread.id)
+        claim_id = await db.create_claim(
+            message.guild.id, game["universe_id"], message.author.id, thread.id
+        )
+        if claim_id is None:
+            await thread.delete(reason="Another scout claimed this game concurrently")
+            await message.reply(
+                "⚠️ This game was just claimed by another scout.",
+                delete_after=10,
+            )
+            return
         claim = await db.get_claim(claim_id)
         embeds = build_thread_welcome(game, message.author, claim["expires_ts"])
         await thread.send(content=f"{message.author.mention} — Scouting thread created from `#thread-maker`!", embeds=embeds, view=ThreadActionsView())

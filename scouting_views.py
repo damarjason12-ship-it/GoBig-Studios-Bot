@@ -1,5 +1,4 @@
 import re
-import time
 import discord
 import database as db
 
@@ -27,41 +26,68 @@ class ProofModal(discord.ui.Modal, title="Submit Outreach Proof"):
         if not claim:
             await interaction.response.send_message("❌ Claim record not found.", ephemeral=True)
             return
+        if not interaction.guild:
+            await interaction.response.send_message(
+                "This proof form can only be used in a server.", ephemeral=True
+            )
+            return
         if claim["scout_id"] != interaction.user.id and not interaction.user.guild_permissions.administrator:
             await interaction.response.send_message("❌ Only the scout who claimed this game can submit proof.", ephemeral=True)
             return
 
-        await db.update_claim(
+        await interaction.response.defer(ephemeral=True)
+        submitted = await db.submit_claim_proof(
             self.claim_id,
-            status="pending_review",
-            proof_text=str(self.proof_note.value),
-            proof_url=str(self.proof_link.value),
+            claim["scout_id"],
+            str(self.proof_note.value),
+            str(self.proof_link.value),
         )
+        if not submitted:
+            await interaction.followup.send(
+                "❌ This claim is expired or already submitted for review.",
+                ephemeral=True,
+            )
+            return
 
         game = await db.get_game(claim["universe_id"])
         cfg = await db.get_guild_config(interaction.guild_id) or {}
         staff_ch_id = cfg.get("staff_reports_channel_id")
         staff_ch = interaction.guild.get_channel(staff_ch_id) if staff_ch_id else None
 
-        await interaction.response.send_message(
-            "✅ **Outreach proof submitted!** An admin will review it shortly to award your Scout Points.",
-        )
-
-        if isinstance(staff_ch, discord.TextChannel) and game:
-            review_embed = discord.Embed(
-                title="📩 New Outreach Proof Pending Review",
-                description=(
-                    f"**Claim ID:** `claim_id={self.claim_id}`\n"
-                    f"**Scout:** <@{claim['scout_id']}>\n"
-                    f"**Game:** {game.get('name')} (`{game['universe_id']}`)\n"
-                    f"**Score:** {game.get('score')}/100 · **Reward:** **{game.get('sp_reward')} SP**\n"
-                    f"**Method:** {self.proof_note.value}\n"
-                    f"**Proof:** {self.proof_link.value}\n"
-                    f"**Thread:** <#{claim['thread_id']}>"
-                ),
-                color=discord.Color.orange(),
+        if not isinstance(staff_ch, discord.TextChannel) or not game:
+            await db.update_claim(self.claim_id, status="active")
+            await interaction.followup.send(
+                "❌ The admin review queue is unavailable; your claim was reopened. Please notify an admin.",
+                ephemeral=True,
             )
-            await staff_ch.send(embed=review_embed, view=AdminProofReviewView(self.claim_id))
+            return
+
+        review_embed = discord.Embed(
+            title="📩 Outreach Proof Pending Review",
+            description=(
+                f"claim_id={self.claim_id}\n"
+                f"**Scout:** <@{claim['scout_id']}>\n"
+                f"**Game:** {game.get('name')} (`{game['universe_id']}`)\n"
+                f"**Score:** {game.get('score')}/100 · **Reward:** {game.get('sp_reward')} SP\n"
+                f"**Method:** {self.proof_note.value[:900]}\n"
+                f"**Proof:** {self.proof_link.value[:900]}\n"
+                f"**Thread:** <#{claim['thread_id']}>"
+            ),
+            color=discord.Color.orange(),
+        )
+        try:
+            await staff_ch.send(embed=review_embed, view=AdminProofReviewView())
+        except discord.HTTPException:
+            await db.update_claim(self.claim_id, status="active")
+            await interaction.followup.send(
+                "❌ Could not post to the admin queue; your claim was reopened. Please notify an admin.",
+                ephemeral=True,
+            )
+            return
+        await interaction.followup.send(
+            "✅ **Outreach proof submitted for admin review.**",
+            ephemeral=True,
+        )
 
 
 class GroupChatModal(discord.ui.Modal, title="Submit Interested Group Chat"):
@@ -87,36 +113,79 @@ class GroupChatModal(discord.ui.Modal, title="Submit Interested Group Chat"):
         if not claim:
             await interaction.response.send_message("❌ Claim record not found.", ephemeral=True)
             return
+        if not interaction.guild:
+            await interaction.response.send_message(
+                "This group chat form can only be used in a server.", ephemeral=True
+            )
+            return
 
-        await db.update_claim(
+        if claim["scout_id"] != interaction.user.id and not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message(
+                "❌ Only the scout who claimed this game can submit a group chat.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        submitted = await db.submit_claim_group_chat(
             self.claim_id,
-            gc_name=str(self.gc_name.value),
-            gc_invite=str(self.gc_invite.value),
+            claim["scout_id"],
+            str(self.gc_name.value),
+            str(self.gc_invite.value),
         )
-        await db.increment_interested_count(interaction.guild_id, claim["scout_id"])
+        if not submitted:
+            await interaction.followup.send(
+                "❌ This claim is expired or already submitted for review.",
+                ephemeral=True,
+            )
+            return
 
         game = await db.get_game(claim["universe_id"])
         cfg = await db.get_guild_config(interaction.guild_id) or {}
         staff_ch_id = cfg.get("staff_reports_channel_id")
         staff_ch = interaction.guild.get_channel(staff_ch_id) if staff_ch_id else None
 
-        await interaction.response.send_message(
-            f"🤝 **Group Chat logged!** (`{self.gc_name.value}`) — Acquisition team has been alerted.",
-        )
-
-        if isinstance(staff_ch, discord.TextChannel) and game:
-            gc_embed = discord.Embed(
-                title="🤝 Interested Owner — Group Chat Created!",
-                description=(
-                    f"**Scout:** <@{claim['scout_id']}>\n"
-                    f"**Game:** {game.get('name')} (`{game['universe_id']}`)\n"
-                    f"**GC Name:** `{self.gc_name.value}`\n"
-                    f"**Invite / Details:** {self.gc_invite.value}\n"
-                    f"**Thread:** <#{claim['thread_id']}>"
-                ),
-                color=discord.Color.brand_green(),
+        if not isinstance(staff_ch, discord.TextChannel) or not game:
+            await db.update_claim(
+                self.claim_id,
+                status="active",
+                review_type="proof",
+                gc_submitted_ts=None,
             )
-            await staff_ch.send(embed=gc_embed)
+            await interaction.followup.send(
+                "❌ The admin review queue is unavailable; your claim was reopened. Please notify an admin.",
+                ephemeral=True,
+            )
+            return
+        gc_embed = discord.Embed(
+            title="🤝 Interested Owner — Group Chat Pending Review",
+            description=(
+                f"claim_id={self.claim_id}\n"
+                f"**Scout:** <@{claim['scout_id']}>\n"
+                f"**Game:** {game.get('name')} (`{game['universe_id']}`)\n"
+                f"**Score:** {game.get('score')}/100 · **Reward:** {game.get('sp_reward')} SP\n"
+                f"**GC Name:** `{self.gc_name.value[:200]}`\n"
+                f"**Invite / Details:** {self.gc_invite.value[:800]}\n"
+                f"**Thread:** <#{claim['thread_id']}>"
+            ),
+            color=discord.Color.brand_green(),
+        )
+        try:
+            await staff_ch.send(embed=gc_embed, view=AdminProofReviewView())
+        except discord.HTTPException:
+            await db.update_claim(
+                self.claim_id, status="active", gc_submitted_ts=None
+            )
+            await interaction.followup.send(
+                "❌ Could not post to the admin queue; your claim was reopened. Please notify an admin.",
+                ephemeral=True,
+            )
+            return
+        await db.record_interested_owner(self.claim_id)
+        await interaction.followup.send(
+            "🤝 **Group chat submitted for admin review.**",
+            ephemeral=True,
+        )
 
 
 class AdminProofReviewView(discord.ui.View):
@@ -142,22 +211,15 @@ class AdminProofReviewView(discord.ui.View):
 
         cid = self._extract_claim_id(interaction)
         claim = await db.get_claim(cid)
-        if not claim or claim["status"] == "verified":
+        if not claim or claim["status"] != "pending_review":
             await interaction.response.send_message("⚠️ Already reviewed or invalid claim.", ephemeral=True)
             return
 
-        game = await db.get_game(claim["universe_id"])
-        sp = int(game.get("sp_reward", 10)) if game else 10
-        g_score = int(game.get("score", 60)) if game else 60
-
-        await db.update_claim(
-            cid,
-            status="verified",
-            sp_awarded=sp,
-            reviewed_by=interaction.user.id,
-            reviewed_ts=int(time.time()),
-        )
-        await db.award_verified_outreach(interaction.guild_id, claim["scout_id"], sp, g_score)
+        result = await db.review_claim(cid, interaction.user.id, approve=True)
+        if not result:
+            await interaction.response.send_message("⚠️ This item was already reviewed.", ephemeral=True)
+            return
+        sp = result["sp_awarded"]
 
         await interaction.response.edit_message(
             content=f"✅ **Approved by {interaction.user.mention}** — Awarded **+{sp} SP** to <@{claim['scout_id']}>!",
@@ -180,13 +242,10 @@ class AdminProofReviewView(discord.ui.View):
             await interaction.response.send_message("⚠️ Claim not found.", ephemeral=True)
             return
 
-        await db.update_claim(
-            cid,
-            status="rejected",
-            sp_awarded=0,
-            reviewed_by=interaction.user.id,
-            reviewed_ts=int(time.time()),
-        )
+        result = await db.review_claim(cid, interaction.user.id, approve=False)
+        if not result:
+            await interaction.response.send_message("⚠️ This item was already reviewed.", ephemeral=True)
+            return
         await interaction.response.edit_message(
             content=f"❌ **Rejected by {interaction.user.mention}** — 0 SP awarded to <@{claim['scout_id']}>.",
             view=None,

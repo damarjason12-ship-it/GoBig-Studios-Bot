@@ -1,5 +1,7 @@
 import datetime
+import json
 import discord
+from urllib.parse import quote
 from typing import Dict, Any
 
 
@@ -40,7 +42,8 @@ def build_discovery_embed(
     upvotes = int(game.get("upvotes", 0))
     downvotes = int(game.get("downvotes", 0))
     total_votes = upvotes + downvotes
-    like_ratio = (upvotes / total_votes * 100.0) if total_votes > 0 else 80.0
+    like_ratio = (upvotes / total_votes * 100.0) if total_votes > 0 else None
+    like_ratio_text = f"{like_ratio:.1f}%" if like_ratio is not None else "N/A"
     favorites = int(game.get("favorites", 0))
     peak_ccu = max(int(game.get("peak_ccu", 0)), playing)
     avg_7d = ccu_stats.get("avg_7d", float(playing))
@@ -54,6 +57,7 @@ def build_discovery_embed(
     roblox_url = f"https://www.roblox.com/games/{place_id}"
     romonitor_url = f"https://romonitorstats.com/experience/{place_id}/"
     discord_link = game.get("discord_url") or "Not linked"
+    discord_display = f"[Join Discord]({discord_link})" if game.get("discord_url") else "Not linked"
 
     is_sweet_spot = visits < 250_000 and playing >= 500
     if game.get("is_priority"):
@@ -113,7 +117,7 @@ def build_discovery_embed(
         name="👍 Ratings",
         value=(
             f"Upvotes: **{upvotes:,}** | Downvotes: **{downvotes:,}**\n"
-            f"Like Ratio: **{like_ratio:.1f}%**\n"
+            f"Like Ratio: **{like_ratio_text}**\n"
             f"━━━━━━━━━━━━━━━━━━━━━━"
         ),
         inline=False,
@@ -123,7 +127,7 @@ def build_discovery_embed(
         name="🔗 Links",
         value=(
             f"**Roblox:** [Open Experience]({roblox_url})\n"
-            f"**Discord:** {discord_link}\n"
+            f"**Discord:** {discord_display}\n"
             f"**RoMonitor:** [View Stats]({romonitor_url})"
         ),
         inline=False,
@@ -132,7 +136,9 @@ def build_discovery_embed(
     embed.add_field(
         name="Game Signals",
         value=(
-            f"Global Rank: **Unranked**\n"
+            f"Target fit (<250K visits, 500+ CCU): **{'Yes' if is_sweet_spot else 'No'}**\n"
+            f"1K CCU growth prediction: **{prob_1k}%**\n"
+            f"7-day CCU trend: **{ccu_stats.get('trend_pct', 0.0):+.1f}%**\n"
             f"All-time peak CCU (tracked): **{peak_ccu:,}**\n"
             f"Avg CCU (7d, {sampled_days} sampled days): **{avg_7d}**"
         ),
@@ -143,7 +149,7 @@ def build_discovery_embed(
         name="Engagement",
         value=(
             f"Favorites: **{favorites:,}**\n"
-            f"Rating: **{like_ratio:.2f}%**\n"
+            f"Rating: **{like_ratio_text}**\n"
             f"Likes: **{upvotes:,}** | Dislikes: **{downvotes:,}**"
         ),
         inline=True,
@@ -160,7 +166,43 @@ def build_discovery_embed(
     )
 
     if game.get("thumbnail_url"):
-        embed.set_image(url=game["thumbnail_url"])
+        embed.set_thumbnail(url=game["thumbnail_url"])
 
-    embed.set_footer(text="GoBig Studios Game Finder • Discover Amazing Games")
+    history = ccu_stats.get("history") or []
+    labels = [
+        datetime.datetime.fromtimestamp(item["ts"], datetime.timezone.utc).strftime("%m/%d")
+        for item in history
+    ]
+    values = [int(item["ccu"]) for item in history]
+    if not values:
+        labels = ["Now"]
+        values = [playing]
+    chart = {
+        "type": "line",
+        "data": {
+            "labels": labels,
+            "datasets": [{
+                "label": "Concurrent Players",
+                "data": values,
+                "borderColor": "#5865F2",
+                "backgroundColor": "rgba(88, 101, 242, 0.18)",
+                "fill": True,
+                "pointRadius": 2,
+                "tension": 0.3,
+            }],
+        },
+        "options": {
+            "plugins": {"legend": {"display": False}},
+            "scales": {"y": {"beginAtZero": True}},
+        },
+    }
+    chart_url = (
+        "https://quickchart.io/chart?width=900&height=300&backgroundColor=white&c="
+        + quote(json.dumps(chart, separators=(",", ":")))
+    )
+    embed.set_image(url=chart_url)
+
+    embed.set_footer(
+        text=f"GoBig Studios Game Finder • {channel_type} • Discover Amazing Games"
+    )
     return embed

@@ -1,39 +1,53 @@
-# GoBig Studios Bot
+# GoBig Studios Game Bot
 
-A clean Python/discord.py foundation for the GoBig Studios scouting bot.
+Python Discord bot for Roblox game discovery, scouting, trial exams, tickets,
+Scout Points, and scheduled staff reporting.
 
-## Included in this first milestone
+## Features
 
-- Connects to Discord.
-- Creates the `Trial`, `Game Bot Access`, and `Trainer` roles if missing.
-- Creates/reuses the `Gamebot` category.
-- Creates/reuses the `games`, `new-games`, `rising-games`, `staff-reports`,
-  `tickets`, `guide` (forum), and `message-prompt` channels.
-- Stores basic setup metadata in SQLite.
-- Does not delete existing channels, roles, or database records.
-- Reuses existing roles/channels by name on restarts instead of duplicating them.
+- Scans Roblox experiences and posts detailed discovery embeds to `#games`,
+  `#new-games`, and `#rising-games`, including a CCU graph and persistent claim
+  and admin-priority controls.
+- Opens two-hour private scouting threads from discovery posts, `/manualfind`,
+  or Roblox links posted in `#thread-maker`.
+- Queues outreach proof and interested group chats for admin review; Scout
+  Points are awarded only after approval. Includes `/leaderboard`, `/profile`,
+  and `/stats`.
+- Ensures the `Trial`, `Game Bot Access`, and `Trainer` roles and required
+  channels exist without duplicating them on restart.
+- Provides a randomized 10-question `/exam` (80% passing score, two attempts)
+  with persistent admin approval controls.
+- Posts a persistent ticket panel in `#tickets`; private tickets include
+  claim, close, reopen, delete, and transcript controls.
+- Sends scout performance and discovery summaries to `#staff-reports` daily
+  at 00:05 UTC.
 
 ## Setup
 
 1. Create a Discord application and bot in the Discord Developer Portal.
-2. Enable the **Server Members Intent** if you later want member/role automation.
-3. Invite the bot with `Manage Roles`, `Manage Channels`, `View Channels`,
-   `Send Messages`, `Read Message History`, and `Create Public Threads` /
-   `Manage Threads` as needed for later features.
+2. Enable the **Server Members Intent** and **Message Content Intent**.
+3. Invite the bot with `Manage Roles`, `Manage Channels`, `Manage Threads`,
+   `Create Private Threads`, `View Channels`, `Send Messages`,
+   `Read Message History`, and `Attach Files`.
 4. Put the bot's role above the roles it needs to manage.
-5. Copy `.env.example` to `.env` and add your bot token.
-6. Install dependencies: `pip install -r requirements.txt`
-7. Start the bot: `python bot.py`
+5. Set `DISCORD_TOKEN` in the host's environment variables. Do not upload `.env`
+   or share your bot token.
+6. Install dependencies with `pip install -r requirements.txt`.
+7. Start the bot with `python app.py`.
 
-For hosting, add `DISCORD_TOKEN` as an environment variable in the host panel.
-Do not upload `.env` or share your bot token.
+The bot creates or reuses its required channels and roles on startup. Add the
+`Game Bot Access` role only after approving a scout's exam. Staff report and
+admin review queues use `#staff-reports`.
 
-## Notes
+## Database and hosting
 
-- This is the foundation only. Discovery, claims, exams, tickets, and reports
-  will be added in separate tested stages.
-- The `guide` channel is created as a Forum channel.
-- The `tickets` channel is a public panel location; individual private ticket
-  channels will be implemented in the ticket-system stage.
-- If a same-named channel already exists in the server, it is reused. The bot
-  does not change its type or move it automatically.
+The bot preserves existing SQLite data and applies missing-column migrations
+on startup. It uses `rosearch.db` when present; otherwise it reuses an existing
+`gobig.db`, or creates `rosearch.db`. `GOBIG_DB_PATH` can explicitly select a
+database file. Keep the database file on persistent host storage when updating
+the bot.
+
+For Bot-Hosting, pull the latest repository branch, install requirements, set
+the startup file to `app.py`, and restart the server. Ticket transcripts are
+saved under `ticket_transcripts/` and uploaded to `#staff-reports` when within
+the host's Discord upload limit.

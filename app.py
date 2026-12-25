@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import logging
 import os
 import aiohttp
@@ -6,7 +7,10 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+load_dotenv()
+
 import database as db
+from daily_reports import post_daily_reports
 from embeds import build_discovery_embed
 from roblox_scanner import RobloxScanner, classify_channels
 from scouting import (
@@ -16,8 +20,8 @@ from scouting import (
     ThreadActionsView,
 )
 from admin_commands import AdminCommandsCog
-
-load_dotenv()
+from tickets import TicketCog, TicketControlsView, TicketPanelView
+from trial_exam import ExamApprovalView, TrialExamCog
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,7 +43,7 @@ CHANNEL_SPECS = [
     ("new_games_channel_id", "new-games", ["new-games"]),
     ("rising_games_channel_id", "rising-games", ["rising-games"]),
     ("staff_reports_channel_id", "staff-reports", ["staff-reports"]),
-    ("tickets_channel_id", "🎟️・ticket", ["ticket"]),
+    ("tickets_channel_id", "tickets", ["ticket"]),
     ("message_prompt_channel_id", "message-prompt", ["message-prompt", "message_prompt"]),
     ("guide_channel_id", "guide", ["guide"]),
     ("thread_maker_channel_id", "thread-maker", ["thread-maker", "thread_maker"]),
@@ -56,6 +60,7 @@ class GoBigBot(commands.Bot):
         self.scanner = RobloxScanner()
         self.http_session: aiohttp.ClientSession | None = None
         self._scan_lock = asyncio.Lock()
+        self.ticket_cog: TicketCog | None = None
 
     async def setup_hook(self) -> None:
         await db.init_db()
@@ -66,14 +71,23 @@ class GoBigBot(commands.Bot):
         self.add_view(ClaimButtonView())
         self.add_view(ThreadActionsView())
         self.add_view(AdminProofReviewView())
+        self.add_view(ExamApprovalView())
+        self.add_view(TicketControlsView())
 
         await self.add_cog(ScoutingCog(self))
         await self.add_cog(AdminCommandsCog(self))
+        ticket_cog = TicketCog(self)
+        self.ticket_cog = ticket_cog
+        await self.add_cog(ticket_cog)
+        self.add_view(TicketPanelView(ticket_cog))
+        await self.add_cog(TrialExamCog(self))
 
         if not self.auto_scan_loop.is_running():
             self.auto_scan_loop.start()
         if not self.claim_expiry_loop.is_running():
             self.claim_expiry_loop.start()
+        if not self.daily_staff_report_loop.is_running():
+            self.daily_staff_report_loop.start()
 
     async def close(self) -> None:
         if self.http_session and not self.http_session.closed:
@@ -118,6 +132,8 @@ class GoBigBot(commands.Bot):
                 for c in guild.text_channels:
                     cname = c.name.lower()
                     if key == "games_channel_id" and ("new-games" in cname or "rising-games" in cname):
+                        continue
+                    if key == "tickets_channel_id" and cname.startswith("ticket-"):
                         continue
                     if any(term in cname for term in match_terms):
                         ch = c
@@ -209,11 +225,26 @@ class GoBigBot(commands.Bot):
                         f"⏰ **2-hour claim expired** for <@{c['scout_id']}>. This game is now available for other scouts to claim."
                     )
                     await thread.edit(archived=True, locked=True)
-                except Exception:
-                    pass
+                except discord.HTTPException:
+                    logger.exception(
+                        "Could not notify or lock expired scouting thread %s",
+                        c["thread_id"],
+                    )
 
     @claim_expiry_loop.before_loop
     async def before_claim_expiry(self) -> None:
+        await self.wait_until_ready()
+
+    @tasks.loop(time=datetime.time(hour=0, minute=5, tzinfo=datetime.timezone.utc))
+    async def daily_staff_report_loop(self) -> None:
+        for guild in self.guilds:
+            try:
+                await post_daily_reports(guild)
+            except Exception:
+                logger.exception("Daily staff report failed for guild %s", guild.id)
+
+    @daily_staff_report_loop.before_loop
+    async def before_daily_staff_report(self) -> None:
         await self.wait_until_ready()
 
 
@@ -226,6 +257,8 @@ async def on_ready() -> None:
     for guild in bot.guilds:
         try:
             await bot.ensure_guild_setup(guild)
+            if bot.ticket_cog:
+                await bot.ticket_cog.ensure_panel(guild)
             bot.tree.copy_global_to(guild=guild)
             await bot.tree.sync(guild=guild)
             logger.info("Synced slash commands to %s", guild.name)
@@ -236,6 +269,8 @@ async def on_ready() -> None:
 @bot.event
 async def on_guild_join(guild: discord.Guild) -> None:
     await bot.ensure_guild_setup(guild)
+    if bot.ticket_cog:
+        await bot.ticket_cog.ensure_panel(guild)
     bot.tree.copy_global_to(guild=guild)
     await bot.tree.sync(guild=guild)
 

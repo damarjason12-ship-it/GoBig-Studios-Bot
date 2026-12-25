@@ -1,5 +1,6 @@
 .env
 *.db
+ticket_transcripts/
 __pycache__/
 *.py[cod]
 .venv/
