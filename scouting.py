@@ -216,96 +216,109 @@ class ScoutingCog(commands.Cog):
         embeds = build_thread_welcome(game, interaction.user, claim["expires_ts"])
 await thread.send(content=f"{interaction.user.mention} — Manual scouting thread created!", embeds=embeds, view=ThreadActionsView())
 await interaction.followup.send(f"✅ Private scouting thread created: {thread.mention}", ephemeral=True)
-@app_commands.command(name="leaderboard", description="View the top GoBig Studios scouts by Scout Points (SP)")
-async def leaderboard_cmd(self, interaction: discord.Interaction) -> None:
-if not interaction.guild:
-return
-rows = await db.get_leaderboard(interaction.guild.id, limit=10)
-if not rows:
-await interaction.response.send_message("📊 No verified scout points recorded yet!", ephemeral=True)
-return
-lines = []
-for idx, r in enumerate(rows, start=1):
-rank_name = get_scout_rank(r["sp"])
-total_attempts = r["verified_count"] + r["expired_count"]
-rel = (r["verified_count"] / total_attempts * 100.0) if total_attempts > 0 else 100.0
-avg_score = (r["total_score_sum"] / r["verified_count"]) if r["verified_count"] > 0 else 0.0
-lines.append(
-f"{idx}. <@{r['user_id']}> — {r['sp']:,} SP | Rank: {rank_name}\n"
-f"Verified: {r['verified_count']} · Avg Score: {avg_score:.1f} · Reliability: {rel:.1f}% · Streak: {r['streak_weeks']}w"
-)
-embed = discord.Embed(
-title="🏆 GoBig Studios — Scout Leaderboard",
-description="\n\n".join(lines),
-color=discord.Color.gold(),
-)
-embed.set_footer(text="SP is awarded only after Admin outreach verification.")
-await interaction.response.send_message(embed=embed)
-@app_commands.command(name="stats", description="View scouting stats for yourself or another scout")
-@app_commands.describe(member="Optional scout to inspect")
-async def stats_cmd(self, interaction: discord.Interaction, member: Optional[discord.Member] = None) -> None:
-if not interaction.guild:
-return
-target = member or interaction.user
-r = await db.get_scout_stats(interaction.guild.id, target.id)
-if not r:
-await interaction.response.send_message(f"📊 {target.mention} has 0 SP and no verified outreaches yet.", ephemeral=True)
-return
-rank_name = get_scout_rank(r["sp"])
-total_attempts = r["verified_count"] + r["expired_count"]
-rel = (r["verified_count"] / total_attempts * 100.0) if total_attempts > 0 else 100.0
-avg_score = (r["total_score_sum"] / r["verified_count"]) if r["verified_count"] > 0 else 0.0
-embed = discord.Embed(
-title=f"🦍 Scout Profile — {target.display_name}",
-description=(
-f"Scout Points: {r['sp']:,} SP ({rank_name})\n"
-f"Verified Outreaches: {r['verified_count']}\n"
-f"Interested Owners / GCs: {r['interested_count']}\n"
-f"Expired Claims: {r['expired_count']}\n"
-f"Average Discovery Score: {avg_score:.1f} (80+: {r['score_80_plus']} | 90+: {r['score_90_plus']})\n"
-f"Reliability: {rel:.1f}%\n"
-f"Weekly Streak: {r['streak_weeks']} weeks (Best: {r['best_streak_weeks']})"
-),
-color=discord.Color.blurple(),
-)
-await interaction.response.send_message(embed=embed, ephemeral=True)
-@commands.Cog.listener()
-async def on_message(self, message: discord.Message) -> None:
-if message.author.bot or not message.guild or not isinstance(message.author, discord.Member):
-return
-cfg = await db.get_guild_config(message.guild.id) or {}
-tm_id = cfg.get("thread_maker_channel_id")
-if not tm_id or message.channel.id != tm_id:
-return
-m = ROBLOX_URL_RE.search(message.content or "")
-if not m:
-return
-if not has_scout_access(message.author, cfg):
-await message.reply("❌ You need @Game Bot Access to create scouting threads here.", delete_after=10)
-return
-place_id = int(m.group(1))
-game = await resolve_place_to_game(self.bot.http_session, place_id)
-if not game:
-await message.reply("❌ Could not look up that Roblox game link.", delete_after=10)
-return
-existing_claim = await db.get_active_or_verified_claim(message.guild.id, game["universe_id"])
-if existing_claim:
-await message.reply(f"⚠️ Already claimed/verified by <@{existing_claim['scout_id']}>.", delete_after=10)
-return
-assert isinstance(message.channel, discord.TextChannel)
-thread = await message.channel.create_thread(
-name=f"scout-{game['name'][:45]}-{message.author.name[:15]}",
-type=discord.ChannelType.private_thread,
-invitable=False,
-)
-await thread.add_user(message.author)
-for member in message.guild.members:
-if not member.bot and member.guild_permissions.administrator and member.id != message.author.id:
-try:
-await thread.add_user(member)
-except Exception:
-pass
-claim_id = await db.create_claim(message.guild.id, game["universe_id"], message.author.id, thread.id)
-claim = await db.get_claim(claim_id)
-embeds = build_thread_welcome(game, message.author, claim["expires_ts"])
-await thread.send(content=f"{message.author.mention} — Scouting thread created from #thread-maker!", embeds=embeds, view=ThreadActionsView())
+    @app_commands.command(name="leaderboard", description="View the top GoBig Studios scouts by Scout Points (SP)")
+    async def leaderboard_cmd(self, interaction: discord.Interaction) -> None:
+        if not interaction.guild:
+            return
+        rows = await db.get_leaderboard(interaction.guild.id, limit=10)
+        if not rows:
+            await interaction.response.send_message("📊 No verified scout points recorded yet!", ephemeral=True)
+            return
+
+        lines = []
+        for idx, r in enumerate(rows, start=1):
+            rank_name = get_scout_rank(r["sp"])
+            total_attempts = r["verified_count"] + r["expired_count"]
+            rel = (r["verified_count"] / total_attempts * 100.0) if total_attempts > 0 else 100.0
+            avg_score = (r["total_score_sum"] / r["verified_count"]) if r["verified_count"] > 0 else 0.0
+            lines.append(
+                f"**{idx}. <@{r['user_id']}>** — **{r['sp']:,} SP** | Rank: **{rank_name}**\n"
+                f"Verified: `{r['verified_count']}` · Avg Score: `{avg_score:.1f}` · Reliability: `{rel:.1f}%` · Streak: `{r['streak_weeks']}w`"
+            )
+
+        embed = discord.Embed(
+            title="🏆 GoBig Studios — Scout Leaderboard",
+            description="\n\n".join(lines),
+            color=discord.Color.gold(),
+        )
+        embed.set_footer(text="SP is awarded only after Admin outreach verification.")
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="stats", description="View scouting stats for yourself or another scout")
+    @app_commands.describe(member="Optional scout to inspect")
+    async def stats_cmd(self, interaction: discord.Interaction, member: Optional[discord.Member] = None) -> None:
+        if not interaction.guild:
+            return
+        target = member or interaction.user
+        r = await db.get_scout_stats(interaction.guild.id, target.id)
+        if not r:
+            await interaction.response.send_message(f"📊 {target.mention} has **0 SP** and no verified outreaches yet.", ephemeral=True)
+            return
+
+        rank_name = get_scout_rank(r["sp"])
+        total_attempts = r["verified_count"] + r["expired_count"]
+        rel = (r["verified_count"] / total_attempts * 100.0) if total_attempts > 0 else 100.0
+        avg_score = (r["total_score_sum"] / r["verified_count"]) if r["verified_count"] > 0 else 0.0
+
+        embed = discord.Embed(
+            title=f"🦍 Scout Profile — {target.display_name}",
+            description=(
+                f"**Scout Points:** `{r['sp']:,} SP` (**{rank_name}**)\n"
+                f"**Verified Outreaches:** `{r['verified_count']}`\n"
+                f"**Interested Owners / GCs:** `{r['interested_count']}`\n"
+                f"**Expired Claims:** `{r['expired_count']}`\n"
+                f"**Average Discovery Score:** `{avg_score:.1f}` (`80+`: {r['score_80_plus']} | `90+`: {r['score_90_plus']})\n"
+                f"**Reliability:** `{rel:.1f}%`\n"
+                f"**Weekly Streak:** `{r['streak_weeks']} weeks` (Best: `{r['best_streak_weeks']}`)"
+            ),
+            color=discord.Color.blurple(),
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if message.author.bot or not message.guild or not isinstance(message.author, discord.Member):
+            return
+
+        cfg = await db.get_guild_config(message.guild.id) or {}
+        tm_id = cfg.get("thread_maker_channel_id")
+        if not tm_id or message.channel.id != tm_id:
+            return
+
+        m = ROBLOX_URL_RE.search(message.content or "")
+        if not m:
+            return
+
+        if not has_scout_access(message.author, cfg):
+            await message.reply("❌ You need **@Game Bot Access** to create scouting threads here.", delete_after=10)
+            return
+
+        place_id = int(m.group(1))
+        game = await resolve_place_to_game(self.bot.http_session, place_id)
+        if not game:
+            await message.reply("❌ Could not look up that Roblox game link.", delete_after=10)
+            return
+
+        existing_claim = await db.get_active_or_verified_claim(message.guild.id, game["universe_id"])
+        if existing_claim:
+            await message.reply(f"⚠️ Already claimed/verified by <@{existing_claim['scout_id']}>.", delete_after=10)
+            return
+
+        assert isinstance(message.channel, discord.TextChannel)
+        thread = await message.channel.create_thread(
+            name=f"scout-{game['name'][:45]}-{message.author.name[:15]}",
+            type=discord.ChannelType.private_thread,
+            invitable=False,
+        )
+        await thread.add_user(message.author)
+        for member in message.guild.members:
+            if not member.bot and member.guild_permissions.administrator and member.id != message.author.id:
+                try:
+                    await thread.add_user(member)
+                except Exception:
+                    pass
+
+        claim_id = await db.create_claim(message.guild.id, game["universe_id"], message.author.id, thread.id)
+        claim = await db.get_claim(claim_id)
+        embeds = build_thread_welcome(game, message.author, claim["expires_ts"])
+        await thread.send(content=f"{message.author.mention} — Scouting thread created from `#thread-maker`!", embeds=embeds, view=ThreadActionsView())
