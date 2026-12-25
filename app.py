@@ -247,7 +247,6 @@ async def on_guild_join(guild: discord.Guild) -> None:
 @bot.tree.command(name="ping", description="Check if GoBig Studios Bot is online and responsive")
 async def ping_cmd(interaction: discord.Interaction) -> None:
     latency_ms = round(bot.latency * 1000)
-Use code with caution.
 await interaction.response.send_message(
 f"🦍 GoBig Studios Bot is online! Latency: {latency_ms}ms • Auto-scan: every 5 minutes.",
 ephemeral=True,
