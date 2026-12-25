@@ -7,7 +7,7 @@ from discord.ext import commands
 from typing import Optional
 
 import database as db
-from embeds import build_discovery_embed, get_scout_rank
+from embeds import get_scout_rank
 
 ROBLOX_URL_RE = re.compile(r"roblox\.com/games/(\d+)", re.IGNORECASE)
 
@@ -24,7 +24,7 @@ def has_scout_access(member: discord.Member, cfg: dict) -> bool:
 async def resolve_place_to_game(session: aiohttp.ClientSession, place_id: int) -> Optional[dict]:
     try:
         async with session.get(
-            f"https://roblox.com{place_id}/universe",
+            f"https://apis.roblox.com/universes/v1/places/{place_id}/universe",
             timeout=aiohttp.ClientTimeout(total=12),
         ) as resp:
             if resp.status != 200:
@@ -46,7 +46,7 @@ async def resolve_place_to_game(session: aiohttp.ClientSession, place_id: int) -
 
 def build_thread_welcome(game: dict, scout: discord.Member, expires_ts: int) -> list[discord.Embed]:
     place_id = game.get("root_place_id") or game["universe_id"]
-    roblox_url = f"https://roblox.com{place_id}"
+    roblox_url = f"https://www.roblox.com/games/{place_id}"
     clean_name = game.get("name", "GAME NAME").upper()
 
     info_embed = discord.Embed(
@@ -88,7 +88,7 @@ class ProofModal(discord.ui.Modal, title="Submit Outreach Proof"):
     )
     proof_link = discord.ui.TextInput(
         label="Screenshot / Image URL (or paste message)",
-        placeholder="https://discordapp.com... or screenshot link",
+        placeholder="https://cdn.discordapp.com/... or screenshot link",
         required=True,
         max_length=500,
     )
@@ -126,6 +126,7 @@ class ProofModal(discord.ui.Modal, title="Submit Outreach Proof"):
             review_embed = discord.Embed(
                 title="📩 New Outreach Proof Pending Review",
                 description=(
+                    f"**Claim ID:** `claim_id={self.claim_id}`\n"
                     f"**Scout:** <@{claim['scout_id']}>\n"
                     f"**Game:** {game.get('name')} (`{game['universe_id']}`)\n"
                     f"**Score:** {game.get('score')}/100 · **Reward:** **{game.get('sp_reward')} SP**\n"
@@ -232,8 +233,7 @@ class AdminProofReviewView(discord.ui.View):
             reviewed_ts=int(time.time()),
         )
         await db.award_verified_outreach(interaction.guild_id, claim["scout_id"], sp, g_score)
-
-        await interaction.response.edit_message(
+await interaction.response.edit_message(
 content=f"✅ Approved by {interaction.user.mention} — Awarded +{sp} SP to <@{claim['scout_id']}>!",
 view=None,
 )
@@ -338,7 +338,6 @@ invitable=False,
 reason=f"GoBig claim by {interaction.user}",
 )
 await thread.add_user(interaction.user)
-# Add online/cached admins so only scout + admins see the private thread
 for member in interaction.guild.members:
 if not member.bot and member.guild_permissions.administrator and member.id != interaction.user.id:
 try:
