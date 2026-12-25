@@ -222,9 +222,10 @@ class ThreadActionsView(discord.ui.View):
         if claim["scout_id"] != interaction.user.id and not interaction.user.guild_permissions.administrator:
             await interaction.response.send_message("❌ Only the claim owner or an admin can close this.", ephemeral=True)
             return
-
+            
         if claim["status"] == "active":
-await db.update_claim(claim["claim_id"], status="closed")
-await interaction.response.send_message("🔒 Claim closed. Archiving thread...")
-if isinstance(interaction.channel, discord.Thread):
-await interaction.channel.edit(archived=True, locked=True)
+            await db.update_claim(claim["claim_id"], status="closed")
+
+        await interaction.response.send_message("🔒 Claim closed. Archiving thread...")
+        if isinstance(interaction.channel, discord.Thread):
+            await interaction.channel.edit(archived=True, locked=True)
