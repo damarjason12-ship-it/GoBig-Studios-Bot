@@ -203,7 +203,7 @@ class ScoutingCog(commands.Cog):
             type=discord.ChannelType.private_thread,
             invitable=False,
         )
-               await thread.add_user(interaction.user)
+        await thread.add_user(interaction.user)
         for member in interaction.guild.members:
             if not member.bot and member.guild_permissions.administrator and member.id != interaction.user.id:
                 try:
@@ -219,7 +219,6 @@ class ScoutingCog(commands.Cog):
         await interaction.followup.send(f"✅ Private scouting thread created: {thread.mention}", ephemeral=True)
 
     @app_commands.command(name="leaderboard", description="View the top GoBig Studios scouts by Scout Points (SP)")
-
     async def leaderboard_cmd(self, interaction: discord.Interaction) -> None:
         if not interaction.guild:
             return
@@ -325,3 +324,4 @@ class ScoutingCog(commands.Cog):
         claim = await db.get_claim(claim_id)
         embeds = build_thread_welcome(game, message.author, claim["expires_ts"])
         await thread.send(content=f"{message.author.mention} — Scouting thread created from `#thread-maker`!", embeds=embeds, view=ThreadActionsView())
+```[cite: 2]
