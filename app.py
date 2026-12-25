@@ -27,8 +27,10 @@ from talenthub import (
     EternalRoleSelectView,
     ETERNAL_GUILD_ID,
     ETERNAL_TEAM_ROLE,
+    MAIN_GUILD_ID,
     TALENTHUB_GUILD_ID,
     TalentHubManager,
+    ensure_application_roles,
 )
 from trial_exam import ExamApprovalView, TrialExamCog
 
@@ -42,7 +44,6 @@ DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 if not DISCORD_TOKEN:
     raise RuntimeError("DISCORD_TOKEN is missing. Add it to .env or your hosting environment.")
 
-MAIN_GUILD_ID = 1585857401406623777
 ROLE_TRIAL = "Trial"
 ROLE_ACCESS = "Game Bot Access"
 ROLE_TRAINER = "Trainer"
@@ -141,6 +142,7 @@ class GoBigBot(commands.Bot):
                 name=ROLE_COMMUNITY,
                 reason="GoBig Studios automatic server setup",
             )
+        await ensure_application_roles(guild)
 
         category = guild.get_channel(cfg.get("category_id") or 0)
         if not isinstance(category, discord.CategoryChannel):
@@ -198,7 +200,6 @@ class GoBigBot(commands.Bot):
                         team_role,
                         reason="Automatic GoBig Eternal team role",
                     )
-                return
 
             if member.guild.id == MAIN_GUILD_ID:
                 cfg = await db.get_guild_config(member.guild.id) or {}
@@ -217,6 +218,12 @@ class GoBigBot(commands.Bot):
                         *roles,
                         reason="Automatic new-member roles",
                     )
+            if self.talenthub and member.guild.id in {
+                MAIN_GUILD_ID,
+                TALENTHUB_GUILD_ID,
+                ETERNAL_GUILD_ID,
+            }:
+                await self.talenthub.assign_approved_roles(member)
             if self.talenthub and member.guild.id == TALENTHUB_GUILD_ID:
                 await self.talenthub.welcome_member(member)
         except discord.Forbidden:

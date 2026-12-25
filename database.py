@@ -1229,6 +1229,32 @@ async def get_talent_application(application_id: int) -> Optional[Dict[str, Any]
             return result
 
 
+async def get_approved_talent_applications(
+    applicant_id: int,
+) -> List[Dict[str, Any]]:
+    import json
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT application_type, answers_json
+            FROM talent_applications
+            WHERE applicant_id = ? AND status = 'approved'
+            ORDER BY reviewed_ts, application_id
+            """,
+            (applicant_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+    return [
+        {
+            "application_type": row["application_type"],
+            "answers": json.loads(row["answers_json"]),
+        }
+        for row in rows
+    ]
+
+
 async def review_talent_application(
     application_id: int, reviewer_id: int, approved: bool
 ) -> Optional[Dict[str, Any]]:

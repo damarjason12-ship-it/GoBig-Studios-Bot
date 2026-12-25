@@ -25,13 +25,16 @@ Scout Points, and scheduled staff reporting.
 - In TalentHub server `1556737624956211280`, posts join welcomes in the existing
   `#welcome` channel and a persistent Developer/Scout/Lead Scout/Producer
   application menu in `#apply`. Each two-page application opens a private
-  applicant/admin review ticket; approval assigns the matching existing role.
+  applicant/admin review ticket; approvals create/reuse the matching color-coded
+  roles in the main, TalentHub, and Eternal servers, and grant them to current
+  members or on their next join.
 - Publishes the open roles in TalentHub's `#open-position` channel. In GoBig
   Eternal (`1586097007116943423`), creates/reuses a hoisted `GoBig Team` role,
   assigns it to existing and new members, and provides a persistent opt-in menu
   for skill ping roles.
-- Approved Developer applicants can join GoBig Eternal through Discord's
-  explicit OAuth consent flow; the bot cannot join a person without consent.
+- Approved applicants can join the main server through Discord's explicit
+  OAuth consent flow; approved Developers also join GoBig Eternal. Discord
+  requires the applicant's consent before the bot can add them to a server.
 
 ## Setup
 
@@ -59,14 +62,15 @@ administrators can approve or deny applications, and each application channel
 is private to its applicant, the bot, and administrator roles.
 
 The game-discovery system is scoped to the main server
-`1585857401406623777`. TalentHub and GoBig Eternal use only their own setup;
-other servers are left untouched. For the Developer OAuth join flow, set
+`1585857401406623777`. TalentHub (`1556737624956211280`) and GoBig Eternal
+(`1586097007116943423`) receive application-role setup; other servers are left
+untouched. To automatically add accepted applicants, set
 `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_REDIRECT_URI`, expose
 `OAUTH_PORT` through an HTTPS domain, and register the exact redirect URI in
 the Discord Developer Portal. Enable the `identify` and `guilds.join` OAuth
-scopes and add the bot to GoBig Eternal with permission to manage the
-`GoBig Team` role. Applicants must authorize using the same Discord account
-they used to apply.
+scopes. The bot needs Manage Roles in each configured server, with its role
+above the application roles and GoBig Team. Applicants must authorize using
+the same Discord account they used to apply.
 
 ## Database and hosting
 

@@ -20,6 +20,7 @@ logger = logging.getLogger("gobig.talenthub")
 
 TALENTHUB_GUILD_ID = 1556737624956211280
 ETERNAL_GUILD_ID = 1586097007116943423
+MAIN_GUILD_ID = 1585857401406623777
 
 ETERNAL_TEAM_ROLE = "GoBig Team"
 ETERNAL_PING_ROLES = (
@@ -28,6 +29,24 @@ ETERNAL_PING_ROLES = (
     "GFX",
     "VFX",
     "Live Ops Producer",
+)
+
+APPLICATION_ROLE_COLORS = {
+    "Scout": 0x3498DB,
+    "Lead Scout": 0x9B59B6,
+    "Developer": 0x2ECC71,
+    "Producer": 0xE67E22,
+    "Scripter": 0x1ABC9C,
+    "Full Stack AI Developer": 0x5865F2,
+    "GFX": 0xE84393,
+    "VFX": 0xF1C40F,
+    "Live Ops Producer": 0xD35400,
+}
+
+APPLICATION_GUILD_IDS = (
+    MAIN_GUILD_ID,
+    TALENTHUB_GUILD_ID,
+    ETERNAL_GUILD_ID,
 )
 
 OPEN_POSITIONS = (
@@ -141,6 +160,43 @@ APPLICATION_TYPES = (
 )
 
 APPLICATIONS_BY_KEY = {application.key: application for application in APPLICATION_TYPES}
+
+
+def application_role_names(
+    application_type: ApplicationType, answers: dict[str, str]
+) -> list[str]:
+    role_names = [application_type.role_name]
+    if application_type.key == "producer":
+        role_names.append("Live Ops Producer")
+    elif application_type.key == "developer":
+        skills = answers.get("skills", "").casefold()
+        skill_roles = (
+            ("Scripter", ("script", "scripter", "programmer", "coding")),
+            ("Full Stack AI Developer", ("full stack", "full-stack", "ai developer")),
+            ("GFX", ("gfx", "graphic", "thumbnail", "icon artist")),
+            ("VFX", ("vfx", "visual effects", "visual effect")),
+        )
+        role_names.extend(
+            role_name
+            for role_name, keywords in skill_roles
+            if any(keyword in skills for keyword in keywords)
+        )
+    return list(dict.fromkeys(role_names))
+
+
+async def ensure_application_roles(guild: discord.Guild) -> dict[str, discord.Role]:
+    roles: dict[str, discord.Role] = {}
+    for role_name, color in APPLICATION_ROLE_COLORS.items():
+        role = discord.utils.get(guild.roles, name=role_name)
+        if role is None:
+            role = await guild.create_role(
+                name=role_name,
+                colour=discord.Colour(color),
+                mentionable=False,
+                reason="GoBig Studios application role setup",
+            )
+        roles[role_name] = role
+    return roles
 
 
 class ApplicationPageModal(discord.ui.Modal):
@@ -558,40 +614,73 @@ class OAuthJoinFlow:
             if (
                 not application
                 or application["status"] != "approved"
-                or application["application_type"] != "developer"
                 or application["applicant_id"] != pending["user_id"]
             ):
                 return web.Response(
-                    text="This developer approval is no longer active. Contact TalentHub staff.",
+                    text="This approval is no longer active. Contact TalentHub staff.",
                     status=403,
                     content_type="text/plain",
                 )
-            guild = bot.get_guild(ETERNAL_GUILD_ID)
-            if guild is None:
-                return web.Response(
-                    text="GoBig Eternal is unavailable. Contact TalentHub staff.",
-                    status=503,
-                    content_type="text/plain",
+            application_type = APPLICATIONS_BY_KEY[application["application_type"]]
+            all_applications = await db.get_approved_talent_applications(
+                pending["user_id"]
+            )
+            role_names = list(
+                dict.fromkeys(
+                    role_name
+                    for approved_application in all_applications
+                    for role_name in application_role_names(
+                        APPLICATIONS_BY_KEY[approved_application["application_type"]],
+                        approved_application["answers"],
+                    )
                 )
-            team_role = discord.utils.get(guild.roles, name=ETERNAL_TEAM_ROLE)
-            if team_role is None:
-                return web.Response(
-                    text="The GoBig Eternal team role is not configured yet. Contact staff.",
-                    status=503,
-                    content_type="text/plain",
-                )
-            member = guild.get_member(pending["user_id"])
-            if member is None:
-                try:
-                    member = await guild.fetch_member(pending["user_id"])
-                except discord.NotFound:
-                    member = None
-            if member:
-                await member.add_roles(
-                    team_role,
-                    reason="Approved developer joined GoBig Eternal",
-                )
-            else:
+            )
+            required_guild_ids = [MAIN_GUILD_ID]
+            if application_type.key == "developer":
+                required_guild_ids.append(ETERNAL_GUILD_ID)
+
+            for guild_id in required_guild_ids:
+                guild = bot.get_guild(guild_id)
+                if guild is None:
+                    return web.Response(
+                        text="A GoBig server is unavailable. Contact TalentHub staff.",
+                        status=503,
+                        content_type="text/plain",
+                    )
+                configured_roles = await ensure_application_roles(guild)
+                member = guild.get_member(pending["user_id"])
+                if member is None:
+                    try:
+                        member = await guild.fetch_member(pending["user_id"])
+                    except discord.NotFound:
+                        member = None
+                if member is not None:
+                    roles_to_add = [
+                        configured_roles[name]
+                        for name in role_names
+                        if name in configured_roles
+                    ]
+                    if guild_id == ETERNAL_GUILD_ID:
+                        team_role = discord.utils.get(
+                            guild.roles, name=ETERNAL_TEAM_ROLE
+                        )
+                        if team_role is None:
+                            return web.Response(
+                                text="The GoBig Eternal team role is not configured yet. Contact staff.",
+                                status=503,
+                                content_type="text/plain",
+                            )
+                        roles_to_add.append(team_role)
+                    missing_roles = [
+                        role for role in roles_to_add if role not in member.roles
+                    ]
+                    if missing_roles:
+                        await member.add_roles(
+                            *missing_roles,
+                            reason="Approved TalentHub application",
+                        )
+                    continue
+
                 bot_token = os.getenv("DISCORD_TOKEN", "").strip()
                 if not bot_token:
                     return web.Response(
@@ -599,27 +688,83 @@ class OAuthJoinFlow:
                         status=503,
                         content_type="text/plain",
                     )
+                role_ids = [
+                    str(configured_roles[name].id)
+                    for name in role_names
+                    if name in configured_roles
+                ]
+                if guild_id == ETERNAL_GUILD_ID:
+                    team_role = discord.utils.get(
+                        guild.roles, name=ETERNAL_TEAM_ROLE
+                    )
+                    if team_role is None:
+                        return web.Response(
+                            text="The GoBig Eternal team role is not configured yet. Contact staff.",
+                            status=503,
+                            content_type="text/plain",
+                        )
+                    role_ids.append(str(team_role.id))
                 async with session.put(
-                    f"https://discord.com/api/v10/guilds/{ETERNAL_GUILD_ID}/members/{pending['user_id']}",
+                    f"https://discord.com/api/v10/guilds/{guild_id}/members/{pending['user_id']}",
                     headers={"Authorization": f"Bot {bot_token}"},
                     json={
                         "access_token": access_token,
-                        "roles": [str(team_role.id)],
+                        "roles": role_ids,
                     },
                 ) as response:
                     if response.status not in (200, 201, 204):
                         body = await response.text()
                         logger.error(
-                            "Discord guilds.join failed for user %s: HTTP %s %s",
+                            "Discord guilds.join failed for user %s in guild %s: HTTP %s %s",
                             pending["user_id"],
+                            guild_id,
                             response.status,
                             body[:500],
                         )
+                        retry_url = self.authorization_url(
+                            pending["user_id"],
+                            pending["application_id"],
+                        )
                         return web.Response(
-                            text="Discord could not add you to GoBig Eternal. Contact staff for help.",
+                            text=(
+                                "Discord could not add you to a GoBig server. "
+                                f"After checking your server settings, authorize again: {retry_url}"
+                            ),
                             status=502,
                             content_type="text/plain",
                         )
+
+            for guild_id in APPLICATION_GUILD_IDS:
+                guild = bot.get_guild(guild_id)
+                if guild is None:
+                    continue
+                member = guild.get_member(pending["user_id"])
+                if member is None:
+                    try:
+                        member = await guild.fetch_member(pending["user_id"])
+                    except discord.NotFound:
+                        continue
+                configured_roles = await ensure_application_roles(guild)
+                roles_to_add = [
+                    configured_roles[name]
+                    for name in role_names
+                    if name in configured_roles
+                ]
+                if guild_id == ETERNAL_GUILD_ID and application_type.key == "developer":
+                    team_role = discord.utils.get(
+                        guild.roles, name=ETERNAL_TEAM_ROLE
+                    )
+                    if team_role:
+                        roles_to_add.append(team_role)
+                missing_roles = [
+                    role for role in roles_to_add if role not in member.roles
+                ]
+                if missing_roles:
+                    await member.add_roles(
+                        *missing_roles,
+                        reason="Approved TalentHub application",
+                    )
+
             talenthub_guild = bot.get_guild(TALENTHUB_GUILD_ID)
             application_channel = (
                 talenthub_guild.get_channel(application["channel_id"])
@@ -629,27 +774,31 @@ class OAuthJoinFlow:
             if isinstance(application_channel, discord.TextChannel):
                 try:
                     await application_channel.send(
-                        f"✅ <@{pending['user_id']}> authorized and joined GoBig Eternal.",
+                        f"✅ <@{pending['user_id']}> authorized and joined the required GoBig server(s).",
                         allowed_mentions=discord.AllowedMentions.none(),
                     )
                 except discord.HTTPException:
                     logger.exception(
-                        "Could not post Eternal join confirmation for application %s",
+                        "Could not post server join confirmation for application %s",
                         pending["application_id"],
                     )
         except (aiohttp.ClientError, discord.HTTPException, aiosqlite.Error, ValueError):
             logger.exception(
-                "Discord OAuth join failed for approved developer %s",
+                "Discord OAuth join failed for approved applicant %s",
                 pending["user_id"],
             )
             return web.Response(
-                text="The GoBig join could not be completed. Contact TalentHub staff.",
+                text=(
+                    "The GoBig join could not be completed. Contact TalentHub staff "
+                    "to check role permissions, then retry authorization: "
+                    f"{self.authorization_url(pending['user_id'], pending['application_id'])}"
+                ),
                 status=502,
                 content_type="text/plain",
             )
 
         return web.Response(
-            text="Authorization complete! You have joined GoBig Eternal. You may close this page.",
+            text="Authorization complete! You have joined the required GoBig server(s) and received your approved roles. You may close this page.",
             content_type="text/plain",
         )
 
@@ -689,23 +838,6 @@ class ApplicationReviewView(discord.ui.View):
             )
             return
         application_type = APPLICATIONS_BY_KEY[application["application_type"]]
-        if application_type.key == "developer" and not self.manager.oauth_ready:
-            await interaction.response.send_message(
-                "Developer applications require the Discord OAuth join flow. "
-                "Set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and "
-                "`DISCORD_REDIRECT_URI` before approving.",
-                ephemeral=True,
-            )
-            return
-        role = discord.utils.get(
-            interaction.guild.roles, name=application_type.role_name
-        )
-        if role is None:
-            await interaction.response.send_message(
-                f"Create the **{application_type.role_name}** role first, then approve this application.",
-                ephemeral=True,
-            )
-            return
         member = interaction.guild.get_member(application["applicant_id"])
         if member is None:
             try:
@@ -715,68 +847,157 @@ class ApplicationReviewView(discord.ui.View):
                     "The applicant is no longer in this server.", ephemeral=True
                 )
                 return
-        try:
-            if role not in member.roles:
-                await member.add_roles(role, reason="TalentHub application approved")
-        except discord.Forbidden:
-            await interaction.response.send_message(
-                "Could not assign the role. Check the bot's Manage Roles permission and role hierarchy.",
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        required_guild_ids = [MAIN_GUILD_ID]
+        if application_type.key == "developer":
+            required_guild_ids.append(ETERNAL_GUILD_ID)
+        missing_guild_ids = []
+        for guild_id in required_guild_ids:
+            guild = self.manager.bot.get_guild(guild_id)
+            if guild is None:
+                await interaction.followup.send(
+                    f"Required GoBig server `{guild_id}` is unavailable to the bot.",
+                    ephemeral=True,
+                )
+                return
+            try:
+                target_member = guild.get_member(member.id)
+                if target_member is None:
+                    target_member = await guild.fetch_member(member.id)
+            except discord.NotFound:
+                missing_guild_ids.append(guild_id)
+            except discord.HTTPException:
+                logger.exception(
+                    "Could not check member %s in guild %s before application approval",
+                    member.id,
+                    guild_id,
+                )
+                await interaction.followup.send(
+                    "I couldn't verify the applicant's membership in the required GoBig servers. Try again shortly.",
+                    ephemeral=True,
+                )
+                return
+        if missing_guild_ids and not self.manager.oauth_ready:
+            await interaction.followup.send(
+                "Discord OAuth consent is required to automatically add this applicant "
+                "to the main server (and GoBig Eternal for Developers). Configure "
+                "`DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and "
+                "`DISCORD_REDIRECT_URI` before approving.",
                 ephemeral=True,
             )
             return
+
         result = await db.review_talent_application(
             application["application_id"], interaction.user.id, approved=True
         )
         if not result:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "This application was reviewed by someone else.", ephemeral=True
             )
             return
-        await interaction.response.edit_message(
-            content=(
-                f"✅ Approved by {interaction.user.mention}; "
-                f"{member.mention} received {role.mention}."
-            ),
-            view=None,
-        )
+
+        role_assignment_failed = False
+        role_names = await self.manager.approved_role_names(member.id)
+        for guild_id in APPLICATION_GUILD_IDS:
+            guild = self.manager.bot.get_guild(guild_id)
+            if guild is None:
+                continue
+            try:
+                configured_roles = await ensure_application_roles(guild)
+                target_member = guild.get_member(member.id)
+                if target_member is None:
+                    try:
+                        target_member = await guild.fetch_member(member.id)
+                    except discord.NotFound:
+                        continue
+                missing_roles = [
+                    configured_roles[name]
+                    for name in role_names
+                    if name in configured_roles
+                    and configured_roles[name] not in target_member.roles
+                ]
+                if guild_id == ETERNAL_GUILD_ID:
+                    team_role = discord.utils.get(
+                        guild.roles, name=ETERNAL_TEAM_ROLE
+                    )
+                    if team_role and team_role not in target_member.roles:
+                        missing_roles.append(team_role)
+                if missing_roles:
+                    await target_member.add_roles(
+                        *missing_roles,
+                        reason="TalentHub application approved",
+                    )
+            except discord.HTTPException:
+                role_assignment_failed = True
+                logger.exception(
+                    "Application %s approved but roles could not be assigned in guild %s",
+                    application["application_id"],
+                    guild_id,
+                )
+
+        if interaction.message:
+            await interaction.message.edit(
+                content=(
+                    f"✅ Approved by {interaction.user.mention}; roles assigned "
+                    f"to the applicant in servers they have joined."
+                    + (
+                        " Role assignment needs staff attention in one or more servers."
+                        if role_assignment_failed
+                        else ""
+                    )
+                ),
+                view=None,
+            )
         if isinstance(interaction.channel, discord.TextChannel):
             await interaction.channel.send(
-                f"🎉 {member.mention}, your **{application_type.title}** was approved "
-                f"and you received {role.mention}."
+                f"🎉 {member.mention}, your **{application_type.title}** was approved!"
             )
-        if application_type.key == "developer":
+        if missing_guild_ids:
+            authorization_url = self.manager.create_oauth_url(
+                member.id,
+                application["application_id"],
+            )
+            target_names = [
+                self.manager.bot.get_guild(guild_id).name
+                for guild_id in missing_guild_ids
+                if self.manager.bot.get_guild(guild_id)
+            ]
+            server_list = " and ".join(target_names)
             try:
-                authorization_url = self.manager.create_oauth_url(
-                    member.id,
-                    application["application_id"],
-                )
                 await member.send(
-                    "Your Developer application was approved! To join **GoBig Eternal**, "
-                    "authorize the GoBig bot on Discord. This consent step is required "
-                    "by Discord; it will only add your account to the approved studio server.\n"
+                    f"Your {application_type.title} was approved! To automatically join "
+                    f"**{server_list}** and receive your approved roles, authorize the "
+                    "GoBig bot on Discord. Discord requires your consent for this step.\n"
                     f"{authorization_url}"
                 )
             except discord.HTTPException:
                 logger.exception(
-                    "Could not DM approved developer %s the Eternal authorization link",
+                    "Could not DM approved applicant %s their server authorization link",
                     member.id,
-                )
-                authorization_url = self.manager.create_oauth_url(
-                    member.id,
-                    application["application_id"],
                 )
                 if isinstance(interaction.channel, discord.TextChannel):
                     try:
                         await interaction.channel.send(
                             f"{member.mention}, I couldn't DM you. Use this private "
-                            f"authorization link to join GoBig Eternal:\n{authorization_url}",
+                            f"authorization link to join {server_list}:\n{authorization_url}",
                             allowed_mentions=discord.AllowedMentions(users=True),
                         )
                     except discord.HTTPException:
                         logger.exception(
-                            "Could not send approved developer %s their OAuth link",
+                            "Could not send approved applicant %s their OAuth link",
                             member.id,
                         )
+        await interaction.followup.send(
+            "Application approved. Their approved roles were assigned in servers "
+            "they already belong to."
+            + (
+                " I sent them the required Discord consent link to join the remaining server(s)."
+                if missing_guild_ids
+                else ""
+            ),
+            ephemeral=True,
+        )
 
     @discord.ui.button(
         label="Deny",
@@ -825,6 +1046,39 @@ class TalentHubManager:
     def create_oauth_url(self, user_id: int, application_id: int) -> str:
         return self.oauth.authorization_url(user_id, application_id)
 
+    async def approved_role_names(self, user_id: int) -> list[str]:
+        applications = await db.get_approved_talent_applications(user_id)
+        return list(
+            dict.fromkeys(
+                role_name
+                for application in applications
+                for role_name in application_role_names(
+                    APPLICATIONS_BY_KEY[application["application_type"]],
+                    application["answers"],
+                )
+            )
+        )
+
+    async def assign_approved_roles(self, member: discord.Member) -> None:
+        role_names = await self.approved_role_names(member.id)
+        if not role_names:
+            return
+        roles = await ensure_application_roles(member.guild)
+        missing_roles = [
+            roles[name]
+            for name in role_names
+            if name in roles and roles[name] not in member.roles
+        ]
+        if member.guild.id == ETERNAL_GUILD_ID:
+            team_role = discord.utils.get(member.guild.roles, name=ETERNAL_TEAM_ROLE)
+            if team_role and team_role not in member.roles:
+                missing_roles.append(team_role)
+        if missing_roles:
+            await member.add_roles(
+                *missing_roles,
+                reason="Apply approved TalentHub roles when member joins",
+            )
+
     @staticmethod
     def _find_channel(guild: discord.Guild, term: str) -> discord.TextChannel | None:
         for channel in guild.text_channels:
@@ -836,6 +1090,7 @@ class TalentHubManager:
     async def ensure_panels(self, guild: discord.Guild) -> None:
         if guild.id != TALENTHUB_GUILD_ID:
             return
+        await ensure_application_roles(guild)
         welcome_channel = self._find_channel(guild, "welcome")
         apply_channel = self._find_channel(guild, "apply")
         if welcome_channel is None or apply_channel is None:
@@ -919,6 +1174,7 @@ class TalentHubManager:
     async def ensure_eternal_setup(self, guild: discord.Guild) -> None:
         if guild.id != ETERNAL_GUILD_ID:
             return
+        await ensure_application_roles(guild)
         team_role = None
         for name in (ETERNAL_TEAM_ROLE, *ETERNAL_PING_ROLES):
             role = discord.utils.get(guild.roles, name=name)

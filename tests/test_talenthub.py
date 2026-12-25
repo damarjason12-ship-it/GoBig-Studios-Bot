@@ -1,19 +1,26 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
+import discord
+
 from talenthub import (
     APPLICATION_TYPES,
+    APPLICATION_ROLE_COLORS,
     ApplicationReviewView,
     ApplicationSelectView,
     ETERNAL_GUILD_ID,
     ETERNAL_PING_ROLES,
     ETERNAL_TEAM_ROLE,
     EternalRoleSelectView,
+    MAIN_GUILD_ID,
     OAuthJoinFlow,
     OPEN_POSITIONS,
     TALENTHUB_GUILD_ID,
     TalentHubManager,
+    application_role_names,
+    ensure_application_roles,
 )
 
 
@@ -34,6 +41,7 @@ class TalentHubConfigurationTests(unittest.TestCase):
         self.assertTrue(EternalRoleSelectView().is_persistent())
 
     def test_server_features_are_scoped_to_the_configured_guilds(self) -> None:
+        self.assertEqual(MAIN_GUILD_ID, 1585857401406623777)
         self.assertEqual(TALENTHUB_GUILD_ID, 1556737624956211280)
         self.assertEqual(ETERNAL_GUILD_ID, 1586097007116943423)
 
@@ -71,6 +79,50 @@ class TalentHubConfigurationTests(unittest.TestCase):
         self.assertIn("GFX", ETERNAL_PING_ROLES)
         self.assertIn("VFX", ETERNAL_PING_ROLES)
         self.assertIn("Live Ops Producer", ETERNAL_PING_ROLES)
+
+    def test_approved_applications_map_to_color_coded_roles(self) -> None:
+        self.assertEqual(
+            application_role_names(
+                next(app for app in APPLICATION_TYPES if app.key == "developer"),
+                {"skills": "Scripter and GFX artist"},
+            ),
+            ["Developer", "Scripter", "GFX"],
+        )
+        self.assertEqual(
+            application_role_names(
+                next(app for app in APPLICATION_TYPES if app.key == "producer"),
+                {},
+            ),
+            ["Producer", "Live Ops Producer"],
+        )
+        self.assertTrue(
+            {"Scout", "Lead Scout", "Developer", "Producer", "Scripter", "GFX", "VFX"}
+            <= APPLICATION_ROLE_COLORS.keys()
+        )
+
+
+class ApplicationRoleSetupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_roles_are_created_once_with_configured_colors(self) -> None:
+        class FakeGuild:
+            def __init__(self) -> None:
+                self.roles = []
+
+            async def create_role(self, **kwargs):
+                role = SimpleNamespace(id=len(self.roles) + 1, **kwargs)
+                self.roles.append(role)
+                return role
+
+        guild = FakeGuild()
+
+        first_roles = await ensure_application_roles(guild)
+        second_roles = await ensure_application_roles(guild)
+
+        self.assertEqual(len(guild.roles), len(APPLICATION_ROLE_COLORS))
+        self.assertEqual(first_roles, second_roles)
+        self.assertEqual(
+            first_roles["Scripter"].colour,
+            discord.Colour(APPLICATION_ROLE_COLORS["Scripter"]),
+        )
 
 
 if __name__ == "__main__":

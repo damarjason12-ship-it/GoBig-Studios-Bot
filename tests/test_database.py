@@ -111,10 +111,16 @@ class DatabaseMigrationTests(unittest.IsolatedAsyncioTestCase):
         application = await db.get_talent_application(application_id)
         self.assertEqual(application["answers"], answers)
         self.assertEqual(application["status"], "pending")
+        self.assertEqual(await db.get_approved_talent_applications(42), [])
         reviewed = await db.review_talent_application(
             application_id, 99, approved=True
         )
         self.assertEqual(reviewed["status"], "approved")
+        approved = await db.get_approved_talent_applications(42)
+        self.assertEqual(
+            approved,
+            [{"application_type": "developer", "answers": answers}],
+        )
         self.assertIsNone(
             await db.review_talent_application(application_id, 99, approved=False)
         )
