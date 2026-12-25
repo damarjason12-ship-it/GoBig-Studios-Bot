@@ -324,4 +324,3 @@ class ScoutingCog(commands.Cog):
         claim = await db.get_claim(claim_id)
         embeds = build_thread_welcome(game, message.author, claim["expires_ts"])
         await thread.send(content=f"{message.author.mention} — Scouting thread created from `#thread-maker`!", embeds=embeds, view=ThreadActionsView())
-```[cite: 2]
