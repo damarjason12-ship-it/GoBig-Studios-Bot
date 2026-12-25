@@ -4,7 +4,6 @@ from typing import Optional, List, Dict, Any
 
 DB_PATH = "gobig.db"
 
-
 async def init_db() -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("""
@@ -125,7 +124,6 @@ async def init_db() -> None:
         await db.execute("CREATE INDEX IF NOT EXISTS idx_claims_status ON claims(guild_id, universe_id, status)")
         await db.commit()
 
-
 async def upsert_guild_config(guild_id: int, **kwargs: Any) -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("INSERT OR IGNORE INTO guild_config (guild_id) VALUES (?)", (guild_id,))
@@ -134,7 +132,6 @@ async def upsert_guild_config(guild_id: int, **kwargs: Any) -> None:
                 await db.execute(f"UPDATE guild_config SET {key} = ? WHERE guild_id = ?", (val, guild_id))
         await db.commit()
 
-
 async def get_guild_config(guild_id: int) -> Optional[Dict[str, Any]]:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -142,14 +139,12 @@ async def get_guild_config(guild_id: int) -> Optional[Dict[str, Any]]:
             row = await cur.fetchone()
             return dict(row) if row else None
 
-
 async def get_game(universe_id: int) -> Optional[Dict[str, Any]]:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute("SELECT * FROM games WHERE universe_id = ?", (universe_id,)) as cur:
             row = await cur.fetchone()
             return dict(row) if row else None
-
 
 async def set_game_priority(universe_id: int, is_priority: int) -> bool:
     async with aiosqlite.connect(DB_PATH) as db:
@@ -160,7 +155,6 @@ async def set_game_priority(universe_id: int, is_priority: int) -> bool:
         await db.commit()
         return cur.rowcount > 0
 
-
 async def get_priority_games() -> List[Dict[str, Any]]:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -169,7 +163,6 @@ async def get_priority_games() -> List[Dict[str, Any]]:
         ) as cur:
             rows = await cur.fetchall()
             return [dict(r) for r in rows]
-
 
 async def upsert_game(game: Dict[str, Any]) -> Dict[str, Any]:
     now = int(time.time())
@@ -254,7 +247,6 @@ async def upsert_game(game: Dict[str, Any]) -> Dict[str, Any]:
         await db.commit()
 
     return await get_game(game["universe_id"])
-
 
 async def get_ccu_stats(universe_id: int) -> Dict[str, Any]:
     seven_days_ago = int(time.time()) - (7 * 86400)
