@@ -21,6 +21,12 @@ from scouting import (
 )
 from admin_commands import AdminCommandsCog
 from tickets import TicketCog, TicketControlsView, TicketPanelView
+from talenthub import (
+    ApplicationReviewView,
+    ApplicationSelectView,
+    TALENTHUB_GUILD_ID,
+    TalentHubManager,
+)
 from trial_exam import ExamApprovalView, TrialExamCog
 
 logging.basicConfig(
@@ -62,6 +68,7 @@ class GoBigBot(commands.Bot):
         self.http_session: aiohttp.ClientSession | None = None
         self._scan_lock = asyncio.Lock()
         self.ticket_cog: TicketCog | None = None
+        self.talenthub: TalentHubManager | None = None
 
     async def setup_hook(self) -> None:
         await db.init_db()
@@ -74,6 +81,9 @@ class GoBigBot(commands.Bot):
         self.add_view(AdminProofReviewView())
         self.add_view(ExamApprovalView())
         self.add_view(TicketControlsView())
+        self.talenthub = TalentHubManager(self)
+        self.add_view(ApplicationSelectView(self.talenthub))
+        self.add_view(ApplicationReviewView(self.talenthub))
 
         await self.add_cog(ScoutingCog(self))
         await self.add_cog(AdminCommandsCog(self))
@@ -173,6 +183,8 @@ class GoBigBot(commands.Bot):
                     *roles,
                     reason="Automatic new-member roles",
                 )
+            if self.talenthub and member.guild.id == TALENTHUB_GUILD_ID:
+                await self.talenthub.welcome_member(member)
         except discord.Forbidden:
             logger.exception(
                 "Could not assign new-member roles to %s in %s; check Manage Roles and role hierarchy",
@@ -298,6 +310,8 @@ async def on_ready() -> None:
             await bot.ensure_guild_setup(guild)
             if bot.ticket_cog:
                 await bot.ticket_cog.ensure_panel(guild)
+            if bot.talenthub and guild.id == TALENTHUB_GUILD_ID:
+                await bot.talenthub.ensure_panels(guild)
             bot.tree.copy_global_to(guild=guild)
             await bot.tree.sync(guild=guild)
             logger.info("Synced slash commands to %s", guild.name)
@@ -310,6 +324,8 @@ async def on_guild_join(guild: discord.Guild) -> None:
     await bot.ensure_guild_setup(guild)
     if bot.ticket_cog:
         await bot.ticket_cog.ensure_panel(guild)
+    if bot.talenthub and guild.id == TALENTHUB_GUILD_ID:
+        await bot.talenthub.ensure_panels(guild)
     bot.tree.copy_global_to(guild=guild)
     await bot.tree.sync(guild=guild)
 

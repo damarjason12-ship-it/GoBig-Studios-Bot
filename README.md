@@ -22,6 +22,10 @@ Scout Points, and scheduled staff reporting.
   claim, close, reopen, delete, and transcript controls.
 - Sends scout performance and discovery summaries to `#staff-reports` daily
   at 00:05 UTC.
+- In TalentHub server `1556737624956211280`, posts join welcomes in the existing
+  `#welcome` channel and a persistent Developer/Scout/Lead Scout/Producer
+  application menu in `#apply`. Each two-page application opens a private
+  applicant/admin review ticket; approval assigns the matching existing role.
 
 ## Setup
 
@@ -40,6 +44,13 @@ Scout Points, and scheduled staff reporting.
 The bot creates or reuses its required channels and roles on startup. Add the
 `Game Bot Access` role only after approving a scout's exam. Staff report and
 admin review queues use `#staff-reports`.
+
+In the TalentHub server, the bot reuses channels whose names contain `welcome`
+and `apply`. Create roles named `Developer`, `Scout`, `Lead Scout`, and
+`Producer` for application approvals. The bot needs `Manage Roles` and
+`Manage Channels`; put its role above those application roles. Only server
+administrators can approve or deny applications, and each application channel
+is private to its applicant, the bot, and administrator roles.
 
 ## Database and hosting
 

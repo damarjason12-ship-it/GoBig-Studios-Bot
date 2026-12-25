@@ -93,6 +93,27 @@ class DatabaseMigrationTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 os.chdir(original_dir)
 
+    async def test_talent_application_answers_and_review_are_persistent(self) -> None:
+        await db.init_db()
+        answers = {"skills": "Scripting", "portfolio": "https://example.test"}
+        application_id = await db.create_talent_application(
+            1556737624956211280,
+            42,
+            "developer",
+            answers,
+            700,
+        )
+        application = await db.get_talent_application(application_id)
+        self.assertEqual(application["answers"], answers)
+        self.assertEqual(application["status"], "pending")
+        reviewed = await db.review_talent_application(
+            application_id, 99, approved=True
+        )
+        self.assertEqual(reviewed["status"], "approved")
+        self.assertIsNone(
+            await db.review_talent_application(application_id, 99, approved=False)
+        )
+
     async def test_claim_lock_and_review_award_are_atomic(self) -> None:
         await db.init_db()
         await db.upsert_game({

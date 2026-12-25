@@ -43,7 +43,10 @@ async def init_db() -> None:
                 tickets_channel_id INTEGER,
                 message_prompt_channel_id INTEGER,
                 guide_channel_id INTEGER,
-                thread_maker_channel_id INTEGER
+                thread_maker_channel_id INTEGER,
+                welcome_channel_id INTEGER,
+                apply_channel_id INTEGER,
+                apply_panel_message_id INTEGER
             )
         """)
 
@@ -155,6 +158,9 @@ async def init_db() -> None:
                 "guide_channel_id": "INTEGER",
                 "thread_maker_channel_id": "INTEGER",
                 "ticket_panel_message_id": "INTEGER",
+                "welcome_channel_id": "INTEGER",
+                "apply_channel_id": "INTEGER",
+                "apply_panel_message_id": "INTEGER",
             },
             "games": {
                 "universe_id": "INTEGER",
@@ -322,6 +328,20 @@ async def init_db() -> None:
                 asking_price TEXT
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS talent_applications (
+                application_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                applicant_id INTEGER NOT NULL,
+                application_type TEXT NOT NULL,
+                answers_json TEXT NOT NULL,
+                channel_id INTEGER UNIQUE,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_ts INTEGER NOT NULL,
+                reviewed_by INTEGER,
+                reviewed_ts INTEGER
+            )
+        """)
 
         for table, definitions in migrations.items():
             await _ensure_columns(db, table, definitions)
@@ -352,6 +372,9 @@ async def init_db() -> None:
         )
         await db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_channel ON tickets(channel_id)"
+        )
+        await db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_talent_application_id ON talent_applications(application_id)"
         )
 
         await db.execute("CREATE INDEX IF NOT EXISTS idx_ccu_universe_ts ON ccu_history(universe_id, ts)")
@@ -1132,3 +1155,113 @@ async def get_channel_posts(
             params = (universe_id, guild_id)
         async with db.execute(query, params) as cur:
             return [dict(row) for row in await cur.fetchall()]
+
+
+async def set_talent_panels(
+    guild_id: int,
+    welcome_channel_id: int,
+    apply_channel_id: int,
+    apply_panel_message_id: int,
+) -> None:
+    await upsert_guild_config(
+        guild_id,
+        welcome_channel_id=welcome_channel_id,
+        apply_channel_id=apply_channel_id,
+        apply_panel_message_id=apply_panel_message_id,
+    )
+
+
+async def create_talent_application(
+    guild_id: int,
+    applicant_id: int,
+    application_type: str,
+    answers: Dict[str, str],
+    channel_id: int,
+) -> int:
+    import json
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT COALESCE(MAX(application_id), 0) + 1 FROM talent_applications"
+        ) as cur:
+            application_id = int((await cur.fetchone())[0])
+        await db.execute(
+            """
+            INSERT INTO talent_applications
+                (application_id, guild_id, applicant_id, application_type,
+                 answers_json, channel_id, created_ts)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                application_id,
+                guild_id,
+                applicant_id,
+                application_type,
+                json.dumps(answers, ensure_ascii=False),
+                channel_id,
+                int(time.time()),
+            ),
+        )
+        await db.commit()
+        return application_id
+
+
+async def get_talent_application(application_id: int) -> Optional[Dict[str, Any]]:
+    import json
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM talent_applications WHERE application_id = ?",
+            (application_id,),
+        ) as cur:
+            row = await cur.fetchone()
+            if not row:
+                return None
+            result = dict(row)
+            result["answers"] = json.loads(result.pop("answers_json"))
+            return result
+
+
+async def review_talent_application(
+    application_id: int, reviewer_id: int, approved: bool
+) -> Optional[Dict[str, Any]]:
+    status = "approved" if approved else "denied"
+    now = int(time.time())
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
+        async with db.execute(
+            "SELECT * FROM talent_applications WHERE application_id = ?",
+            (application_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        if not row or row["status"] != "pending":
+            await db.rollback()
+            return None
+        cur = await db.execute(
+            """
+            UPDATE talent_applications
+            SET status = ?, reviewed_by = ?, reviewed_ts = ?
+            WHERE application_id = ? AND status = 'pending'
+            """,
+            (status, reviewer_id, now, application_id),
+        )
+        if cur.rowcount != 1:
+            await db.rollback()
+            return None
+        await db.commit()
+        result = dict(row)
+        import json
+        result["answers"] = json.loads(result.pop("answers_json"))
+        result.update(status=status, reviewed_by=reviewer_id, reviewed_ts=now)
+        return result
+
+
+async def delete_unsubmitted_talent_application(application_id: int) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM talent_applications WHERE application_id = ? AND status = 'pending'",
+            (application_id,),
+        )
+        await db.commit()
