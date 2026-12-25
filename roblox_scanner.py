@@ -8,7 +8,7 @@ from typing import List, Dict, Any, Optional
 logger = logging.getLogger("gobig.scanner")
 
 DISCORD_INVITE_RE = re.compile(
-    r"(?:https?://)?(?:www\.)?(?:discord\.gg|discord\.com/invite)/([a-zA-Z0-9-]+)",
+    r"(?:https?://)?(?:www\.)?(?:discord\.gg/(?:invite/)?|discord(?:app)?\.com/invite/)([a-zA-Z0-9_-]+)",
     re.IGNORECASE,
 )
 
@@ -17,6 +17,45 @@ SEARCH_KEYWORDS = [
     "horror", "tower defense", "pets", "battlegrounds", "survival",
     "steal", "grow", "dig", "fish", "forge", "slap"
 ]
+
+
+def extract_discord_url(text: str) -> Optional[str]:
+    match = DISCORD_INVITE_RE.search(text or "")
+    if not match:
+        return None
+    return f"https://discord.gg/{match.group(1).rstrip('.,!?;:')}"
+
+
+def _extract_social_discord_url(social_links: Any) -> Optional[str]:
+    if isinstance(social_links, dict):
+        social_links = social_links.get("data", [])
+    if not isinstance(social_links, list):
+        return None
+
+    for item in social_links:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url") or item.get("link")
+        if not isinstance(url, str):
+            continue
+
+        link_type = str(item.get("type") or item.get("name") or "").casefold()
+        invite_url = extract_discord_url(url)
+        if invite_url:
+            return invite_url
+        if "discord" not in link_type:
+            continue
+
+        candidate = url.strip().rstrip(".,!?;:)")
+        if candidate.startswith("discord.gg/"):
+            candidate = f"https://{candidate}"
+        if re.match(
+            r"^https://(?:www\.)?(?:discord\.com|discordapp\.com|discord\.gg)/",
+            candidate,
+            re.IGNORECASE,
+        ):
+            return candidate
+    return None
 
 
 def parse_iso_date(iso_str: str) -> Optional[datetime.datetime]:
@@ -207,6 +246,26 @@ class RobloxScanner:
 
         details_data, votes_data, thumbs_data = await asyncio.gather(details_task, votes_task, thumbs_task)
 
+        social_semaphore = asyncio.Semaphore(8)
+
+        async def get_discord_url(game: Dict[str, Any]) -> Optional[str]:
+            url = extract_discord_url(game.get("description") or "")
+            if url:
+                return url
+            url = _extract_social_discord_url(game.get("socialLinks"))
+            if url:
+                return url
+
+            universe_id = game.get("id")
+            if not universe_id:
+                return None
+            async with social_semaphore:
+                social_data = await self._fetch_json(
+                    session,
+                    f"https://games.roblox.com/v1/games/{universe_id}/social-links",
+                )
+            return _extract_social_discord_url(social_data)
+
         votes_map: Dict[int, Dict[str, int]] = {}
         if votes_data and isinstance(votes_data, dict):
             for v in votes_data.get("data", []):
@@ -227,12 +286,23 @@ class RobloxScanner:
         if not details_data or not isinstance(details_data, dict):
             return results
 
+        game_details = [
+            game for game in details_data.get("data", [])
+            if isinstance(game, dict) and game.get("id")
+        ]
+        discord_urls = await asyncio.gather(
+            *(get_discord_url(game) for game in game_details)
+        )
+        discord_map = {
+            game["id"]: discord_url
+            for game, discord_url in zip(game_details, discord_urls)
+            if discord_url
+        }
+
         now = datetime.datetime.now(datetime.timezone.utc)
 
-        for g in details_data.get("data", []):
+        for g in game_details:
             uid = g.get("id")
-            if not uid:
-                continue
 
             playing = int(g.get("playing", 0))
             visits = int(g.get("visits", 0))
@@ -248,10 +318,7 @@ class RobloxScanner:
             upvotes = vote_info["upvotes"]
             downvotes = vote_info["downvotes"]
 
-            discord_url = None
-            m = DISCORD_INVITE_RE.search(desc)
-            if m:
-                discord_url = f"https://discord.gg/{m.group(1)}"
+            discord_url = discord_map.get(uid)
 
             scoring = compute_discovery_score(
                 playing=playing,

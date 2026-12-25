@@ -41,6 +41,22 @@ class DiscoveryEmbedTests(unittest.TestCase):
         self.assertIn("600", next(field.value for field in embed.fields if field.name == "📊 Current Stats"))
         self.assertIn("rising-games", embed.footer.text)
 
+    def test_ccu_threshold_is_reported_independently_of_visit_target(self) -> None:
+        embed = build_discovery_embed(
+            {
+                "universe_id": 1234,
+                "name": "High CCU",
+                "playing": 6492,
+                "visits": 5_085_674,
+            },
+            {},
+        )
+
+        signals = next(field.value for field in embed.fields if field.name == "Game Signals")
+        self.assertIn("500+ CCU threshold: **Yes**", signals)
+        self.assertIn("Under 250K visits: **No**", signals)
+        self.assertIn("Combined target fit: **No**", signals)
+
 
 if __name__ == "__main__":
     unittest.main()

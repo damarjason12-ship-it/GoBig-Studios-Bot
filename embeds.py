@@ -59,7 +59,9 @@ def build_discovery_embed(
     discord_link = game.get("discord_url") or "Not linked"
     discord_display = f"[Join Discord]({discord_link})" if game.get("discord_url") else "Not linked"
 
-    is_sweet_spot = visits < 250_000 and playing >= 500
+    meets_ccu_threshold = playing >= 500
+    meets_visit_threshold = visits < 250_000
+    is_sweet_spot = meets_visit_threshold and meets_ccu_threshold
     if game.get("is_priority"):
         tag_line = "⭐ **PRIORITY ACQUISITION LEAD!**"
         color = discord.Color.gold()
@@ -136,7 +138,9 @@ def build_discovery_embed(
     embed.add_field(
         name="Game Signals",
         value=(
-            f"Target fit (<250K visits, 500+ CCU): **{'Yes' if is_sweet_spot else 'No'}**\n"
+            f"500+ CCU threshold: **{'Yes' if meets_ccu_threshold else 'No'}**\n"
+            f"Under 250K visits: **{'Yes' if meets_visit_threshold else 'No'}**\n"
+            f"Combined target fit: **{'Yes' if is_sweet_spot else 'No'}**\n"
             f"1K CCU growth prediction: **{prob_1k}%**\n"
             f"7-day CCU trend: **{ccu_stats.get('trend_pct', 0.0):+.1f}%**\n"
             f"All-time peak CCU (tracked): **{peak_ccu:,}**\n"
