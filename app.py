@@ -10,6 +10,13 @@ from dotenv import load_dotenv
 import database as db
 from embeds import build_discovery_embed
 from roblox_scanner import RobloxScanner, classify_channels
+from scouting import (
+    AdminProofReviewView,
+    ClaimButtonView,
+    ScoutingCog,
+    ThreadActionsView,
+)
+from admin_commands import AdminCommandsCog
 
 load_dotenv()
 
@@ -28,14 +35,16 @@ ROLE_ACCESS = "Game Bot Access"
 ROLE_TRAINER = "Trainer"
 
 CATEGORY_NAME = "--- Gamebot ---"
+# (db_column, default_create_name, match_substrings)
 CHANNEL_SPECS = [
-    ("games_channel_id", "games"),
-    ("new_games_channel_id", "new-games"),
-    ("rising_games_channel_id", "rising-games"),
-    ("staff_reports_channel_id", "staff-reports"),
-    ("tickets_channel_id", "tickets"),
-    ("message_prompt_channel_id", "message-prompt"),
-    ("guide_channel_id", "guide"),
+    ("games_channel_id", "games", ["games"]),
+    ("new_games_channel_id", "new-games", ["new-games"]),
+    ("rising_games_channel_id", "rising-games", ["rising-games"]),
+    ("staff_reports_channel_id", "staff-reports", ["staff-reports"]),
+    ("tickets_channel_id", "🎟️・ticket", ["ticket"]),
+    ("message_prompt_channel_id", "message-prompt", ["message-prompt", "message_prompt"]),
+    ("guide_channel_id", "guide", ["guide"]),
+    ("thread_maker_channel_id", "thread-maker", ["thread-maker", "thread_maker"]),
 ]
 
 
@@ -53,10 +62,21 @@ class GoBigBot(commands.Bot):
     async def setup_hook(self) -> None:
         await db.init_db()
         self.http_session = aiohttp.ClientSession(
-            headers={"User-Agent": "GoBigStudiosBot/2.0"}
+            headers={"User-Agent": "GoBigStudiosBot/3.0"}
         )
+
+        # Register persistent views so buttons keep working across restarts
+        self.add_view(ClaimButtonView())
+        self.add_view(ThreadActionsView())
+        self.add_view(AdminProofReviewView())
+
+        await self.add_cog(ScoutingCog(self))
+        await self.add_cog(AdminCommandsCog(self))
+
         if not self.auto_scan_loop.is_running():
             self.auto_scan_loop.start()
+        if not self.claim_expiry_loop.is_running():
+            self.claim_expiry_loop.start()
 
     async def close(self) -> None:
         if self.http_session and not self.http_session.closed:
@@ -95,16 +115,20 @@ class GoBigBot(commands.Bot):
             "category_id": category.id,
         }
 
-        for key, base_name in CHANNEL_SPECS:
+        for key, create_name, match_terms in CHANNEL_SPECS:
             ch = guild.get_channel(cfg.get(key) or 0)
             if not isinstance(ch, discord.TextChannel):
-                ch = discord.utils.find(
-                    lambda c: isinstance(c, discord.TextChannel) and base_name in c.name.lower(),
-                    guild.text_channels,
-                )
+                # Prefer exact/specific matches first (e.g., avoid matching new-games when looking for games)
+                for c in guild.text_channels:
+                    cname = c.name.lower()
+                    if key == "games_channel_id" and ("new-games" in cname or "rising-games" in cname):
+                        continue
+                    if any(term in cname for term in match_terms):
+                        ch = c
+                        break
             if ch is None:
                 ch = await guild.create_text_channel(
-                    base_name, category=category, reason="GoBig Studios automatic setup"
+                    create_name, category=category, reason="GoBig Studios automatic setup"
                 )
             channel_updates[key] = ch.id
 
@@ -153,7 +177,7 @@ class GoBigBot(commands.Bot):
 
                         embed = build_discovery_embed(saved, ccu_stats, channel_type=ch_type)
                         try:
-                            msg = await channel.send(embed=embed)
+                            msg = await channel.send(embed=embed, view=ClaimButtonView())
                             await db.record_channel_post(
                                 guild.id, saved["universe_id"], ch_type, channel.id, msg.id
                             )
@@ -174,6 +198,27 @@ class GoBigBot(commands.Bot):
     async def before_auto_scan(self) -> None:
         await self.wait_until_ready()
         await asyncio.sleep(5)
+
+    @tasks.loop(minutes=2)
+    async def claim_expiry_loop(self) -> None:
+        expired_claims = await db.expire_overdue_claims()
+        for c in expired_claims:
+            guild = self.get_guild(c["guild_id"])
+            if not guild:
+                continue
+            thread = guild.get_thread(c["thread_id"])
+            if isinstance(thread, discord.Thread):
+                try:
+                    await thread.send(
+                        f"⏰ **2-hour claim expired** for <@{c['scout_id']}>. This game is now available for other scouts to claim."
+                    )
+                    await thread.edit(archived=True, locked=True)
+                except Exception:
+                    pass
+
+    @claim_expiry_loop.before_loop
+    async def before_claim_expiry(self) -> None:
+        await self.wait_until_ready()
 
 
 bot = GoBigBot()
@@ -202,21 +247,18 @@ async def on_guild_join(guild: discord.Guild) -> None:
 @bot.tree.command(name="ping", description="Check if GoBig Studios Bot is online and responsive")
 async def ping_cmd(interaction: discord.Interaction) -> None:
     latency_ms = round(bot.latency * 1000)
-    await interaction.response.send_message(
-        f"🦍 **GoBig Studios Bot is online!** Latency: `{latency_ms}ms` • Auto-scan: every **5 minutes**.",
-        ephemeral=True,
-    )
-
-
+Use code with caution.
+await interaction.response.send_message(
+f"🦍 GoBig Studios Bot is online! Latency: {latency_ms}ms • Auto-scan: every 5 minutes.",
+ephemeral=True,
+)
 @bot.tree.command(name="scan", description="Trigger an immediate Roblox discovery scan now")
 async def scan_cmd(interaction: discord.Interaction) -> None:
-    await interaction.response.defer(ephemeral=True)
-    stats = await bot.run_discovery_cycle()
-    await interaction.followup.send(
-        f"✅ **Scan complete!** Checked **{stats['scanned']}** Roblox experiences and posted **{stats['posted']}** new discovery embeds.",
-        ephemeral=True,
-    )
-
-
-if __name__ == "__main__":
-    bot.run(DISCORD_TOKEN)
+await interaction.response.defer(ephemeral=True)
+stats = await bot.run_discovery_cycle()
+await interaction.followup.send(
+f"✅ Scan complete! Checked {stats['scanned']} Roblox experiences and posted {stats['posted']} new discovery embeds.",
+ephemeral=True,
+)
+if name == "main":
+bot.run(DISCORD_TOKEN)
