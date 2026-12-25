@@ -24,7 +24,7 @@ def has_scout_access(member: discord.Member, cfg: dict) -> bool:
 async def resolve_place_to_game(session: aiohttp.ClientSession, place_id: int) -> Optional[dict]:
     try:
         async with session.get(
-            f"https://apis.roblox.com/universes/v1/places/{place_id}/universe",
+            f"https://roblox.com{place_id}/universe",
             timeout=aiohttp.ClientTimeout(total=12),
         ) as resp:
             if resp.status != 200:
@@ -46,7 +46,7 @@ async def resolve_place_to_game(session: aiohttp.ClientSession, place_id: int) -
 
 def build_thread_welcome(game: dict, scout: discord.Member, expires_ts: int) -> list[discord.Embed]:
     place_id = game.get("root_place_id") or game["universe_id"]
-    roblox_url = f"https://www.roblox.com/games/{place_id}"
+    roblox_url = f"https://roblox.com{place_id}"
     clean_name = game.get("name", "GAME NAME").upper()
 
     info_embed = discord.Embed(
@@ -88,7 +88,7 @@ class ProofModal(discord.ui.Modal, title="Submit Outreach Proof"):
     )
     proof_link = discord.ui.TextInput(
         label="Screenshot / Image URL (or paste message)",
-        placeholder="https://cdn.discordapp.com/... or screenshot link",
+        placeholder="https://discordapp.com... or screenshot link",
         required=True,
         max_length=500,
     )
@@ -233,7 +233,8 @@ class AdminProofReviewView(discord.ui.View):
             reviewed_ts=int(time.time()),
         )
         await db.award_verified_outreach(interaction.guild_id, claim["scout_id"], sp, g_score)
-await interaction.response.edit_message(
+
+        await interaction.response.edit_message(
 content=f"✅ Approved by {interaction.user.mention} — Awarded +{sp} SP to <@{claim['scout_id']}>!",
 view=None,
 )
