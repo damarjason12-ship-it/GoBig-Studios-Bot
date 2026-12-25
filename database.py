@@ -25,7 +25,6 @@ async def init_db() -> None:
             )
         """)
 
-        # Safe column migration if upgrading from Stage 2
         try:
             await db.execute("ALTER TABLE guild_config ADD COLUMN thread_maker_channel_id INTEGER")
         except Exception:
@@ -260,7 +259,7 @@ async def upsert_game(game: Dict[str, Any]) -> Dict[str, Any]:
 async def get_ccu_stats(universe_id: int) -> Dict[str, Any]:
     seven_days_ago = int(time.time()) - (7 * 86400)
     async with aiosqlite.connect(DB_PATH) as db:
-async with db.execute(
+        async with db.execute(
 "SELECT ccu, ts FROM ccu_history WHERE universe_id = ? AND ts >= ? ORDER BY ts ASC",
 (universe_id, seven_days_ago),
 ) as cur:
@@ -295,9 +294,6 @@ INSERT OR REPLACE INTO channel_posts
 VALUES (?, ?, ?, ?, ?, ?)
 """, (guild_id, universe_id, channel_type, channel_id, message_id, now))
 await db.commit()
-
---- Claims & Scout Tracking ---
-
 async def get_active_or_verified_claim(guild_id: int, universe_id: int) -> Optional[Dict[str, Any]]:
 now = int(time.time())
 async with aiosqlite.connect(DB_PATH) as db:
@@ -315,7 +311,7 @@ row = await cur.fetchone()
 return dict(row) if row else None
 async def create_claim(guild_id: int, universe_id: int, scout_id: int, thread_id: int) -> int:
 now = int(time.time())
-expires = now + 7200  # 2 hours
+expires = now + 7200
 async with aiosqlite.connect(DB_PATH) as db:
 cur = await db.execute(
 """
