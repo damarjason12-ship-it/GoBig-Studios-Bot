@@ -16,8 +16,9 @@ Scout Points, and scheduled staff reporting.
 - Ensures the `Trial`, `Game Bot Access`, and `Trainer` roles and required
   channels exist without duplicating them on restart. New members automatically
   receive `Trial` and `Community Member`.
-- Provides a randomized 10-question `/exam` (80% passing score, two attempts)
-  with persistent admin approval controls.
+- Provides a randomized 10-question `/exam` to everyone in the main server
+  (80% passing score, up to two attempts after a failed result) with persistent
+  admin approval controls.
 - Posts a persistent ticket panel in `#tickets`; private tickets include
   claim, close, reopen, delete, and transcript controls.
 - Sends scout performance and discovery summaries to `#staff-reports` daily

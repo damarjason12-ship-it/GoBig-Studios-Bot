@@ -5,6 +5,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import database as db
+from talenthub import MAIN_GUILD_ID
 
 
 EXAM_QUESTIONS = (
@@ -340,26 +341,43 @@ class TrialExamCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
+    @app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
     @app_commands.command(name="exam", description="Take the 10-question GoBig Studios Scout exam")
     async def exam(self, interaction: discord.Interaction) -> None:
-        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+        if (
+            not interaction.guild
+            or interaction.guild.id != MAIN_GUILD_ID
+            or not isinstance(interaction.user, discord.Member)
+        ):
             await interaction.response.send_message(
-                "The Scout exam can only be taken in a server.", ephemeral=True
-            )
-            return
-        trial_role = discord.utils.get(interaction.guild.roles, name="Trial")
-        if trial_role and trial_role not in interaction.user.roles:
-            await interaction.response.send_message(
-                "You need the **@Trial** role before taking the Scout exam.",
+                "The Scout exam is available to everyone in the GoBig main server.",
                 ephemeral=True,
             )
             return
         attempts = await db.get_exam_attempt_count(
             interaction.guild.id, interaction.user.id
         )
+        previous_attempt = await db.get_latest_exam_attempt(
+            interaction.guild.id, interaction.user.id
+        )
+        if previous_attempt and previous_attempt["status"] in {
+            "pending_approval",
+            "approved",
+            "denied",
+        }:
+            status_message = {
+                "pending_approval": "Your passing result is waiting for admin review.",
+                "approved": "Your exam was already approved.",
+                "denied": "An admin already reviewed your exam result; contact staff.",
+            }[previous_attempt["status"]]
+            await interaction.response.send_message(
+                f"You have already taken the Scout exam. {status_message}",
+                ephemeral=True,
+            )
+            return
         if attempts >= 2:
             await interaction.response.send_message(
-                "❌ You have used both Scout exam attempts. Please contact an admin.",
+                "You have already taken the Scout exam twice and used both attempts. Please contact an admin.",
                 ephemeral=True,
             )
             return
@@ -380,6 +398,11 @@ class TrialExamCog(commands.Cog):
             self, interaction.user.id, interaction.guild.id, questions
         )
         await interaction.response.send_message(
+            content=(
+                "You have taken the exam before; this is your second and final attempt."
+                if previous_attempt
+                else None
+            ),
             embed=question_embed(0, first_prompt, first_options, 0),
             view=view,
             ephemeral=True,

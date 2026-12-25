@@ -893,6 +893,24 @@ async def get_exam_attempt_count(guild_id: int, user_id: int) -> int:
             return int(row[0])
 
 
+async def get_latest_exam_attempt(
+    guild_id: int, user_id: int
+) -> Optional[Dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT * FROM exam_attempts
+            WHERE guild_id = ? AND user_id = ?
+            ORDER BY attempt_number DESC
+            LIMIT 1
+            """,
+            (guild_id, user_id),
+        ) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+
 async def create_exam_attempt(
     guild_id: int, user_id: int, score: int, total_questions: int, passed: bool
 ) -> Optional[Dict[str, Any]]:

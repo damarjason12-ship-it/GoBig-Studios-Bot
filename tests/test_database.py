@@ -159,6 +159,10 @@ class DatabaseMigrationTests(unittest.IsolatedAsyncioTestCase):
         second = await db.create_exam_attempt(1, 42, 9, 10, passed=True)
         self.assertEqual(first["attempt_number"], 1)
         self.assertEqual(second["attempt_number"], 2)
+        self.assertEqual(
+            (await db.get_latest_exam_attempt(1, 42))["attempt_id"],
+            second["attempt_id"],
+        )
         self.assertIsNone(await db.create_exam_attempt(1, 42, 10, 10, passed=True))
         approved = await db.review_exam_attempt(
             second["attempt_id"], 99, approve=True
