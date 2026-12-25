@@ -211,11 +211,13 @@ class ScoutingCog(commands.Cog):
                 except Exception:
                     pass
 
-        claim_id = await db.create_claim(interaction.guild.id, game["universe_id"], interaction.user.id, thread.id)
+               claim_id = await db.create_claim(interaction.guild.id, game["universe_id"], interaction.user.id, thread.id)
         claim = await db.get_claim(claim_id)
         embeds = build_thread_welcome(game, interaction.user, claim["expires_ts"])
-await thread.send(content=f"{interaction.user.mention} — Manual scouting thread created!", embeds=embeds, view=ThreadActionsView())
-await interaction.followup.send(f"✅ Private scouting thread created: {thread.mention}", ephemeral=True)
+        await thread.send(content=f"{interaction.user.mention} — Manual scouting thread created!", embeds=embeds, view=ThreadActionsView())
+
+        await interaction.followup.send(f"✅ Private scouting thread created: {thread.mention}", ephemeral=True)
+
     @app_commands.command(name="leaderboard", description="View the top GoBig Studios scouts by Scout Points (SP)")
     async def leaderboard_cmd(self, interaction: discord.Interaction) -> None:
         if not interaction.guild:
