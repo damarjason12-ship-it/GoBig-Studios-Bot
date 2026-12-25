@@ -3,7 +3,6 @@ import logging
 import os
 import aiohttp
 import discord
-from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
@@ -35,7 +34,6 @@ ROLE_ACCESS = "Game Bot Access"
 ROLE_TRAINER = "Trainer"
 
 CATEGORY_NAME = "--- Gamebot ---"
-# (db_column, default_create_name, match_substrings)
 CHANNEL_SPECS = [
     ("games_channel_id", "games", ["games"]),
     ("new_games_channel_id", "new-games", ["new-games"]),
@@ -65,7 +63,6 @@ class GoBigBot(commands.Bot):
             headers={"User-Agent": "GoBigStudiosBot/3.0"}
         )
 
-        # Register persistent views so buttons keep working across restarts
         self.add_view(ClaimButtonView())
         self.add_view(ThreadActionsView())
         self.add_view(AdminProofReviewView())
@@ -118,7 +115,6 @@ class GoBigBot(commands.Bot):
         for key, create_name, match_terms in CHANNEL_SPECS:
             ch = guild.get_channel(cfg.get(key) or 0)
             if not isinstance(ch, discord.TextChannel):
-                # Prefer exact/specific matches first (e.g., avoid matching new-games when looking for games)
                 for c in guild.text_channels:
                     cname = c.name.lower()
                     if key == "games_channel_id" and ("new-games" in cname or "rising-games" in cname):
@@ -247,10 +243,12 @@ async def on_guild_join(guild: discord.Guild) -> None:
 @bot.tree.command(name="ping", description="Check if GoBig Studios Bot is online and responsive")
 async def ping_cmd(interaction: discord.Interaction) -> None:
     latency_ms = round(bot.latency * 1000)
-await interaction.response.send_message(
-f"🦍 GoBig Studios Bot is online! Latency: {latency_ms}ms • Auto-scan: every 5 minutes.",
-ephemeral=True,
-)
+    await interaction.response.send_message(
+        f"🦍 **GoBig Studios Bot is online!** Latency: `{latency_ms}ms` • Auto-scan: every **5 minutes**.",
+        ephemeral=True,
+    )
+
+
 @bot.tree.command(name="scan", description="Trigger an immediate Roblox discovery scan now")
 async def scan_cmd(interaction: discord.Interaction) -> None:
 await interaction.response.defer(ephemeral=True)
