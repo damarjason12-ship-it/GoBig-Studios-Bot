@@ -3,6 +3,16 @@ import discord
 from typing import Dict, Any
 
 
+def get_scout_rank(sp: int) -> str:
+    if sp >= 1000:
+        return "Elite"
+    if sp >= 400:
+        return "Gold"
+    if sp >= 150:
+        return "Silver"
+    return "Bronze"
+
+
 def _fmt_date(iso_str: str, short: bool = False) -> str:
     if not iso_str:
         return "Unknown"
