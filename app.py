@@ -36,6 +36,7 @@ if not DISCORD_TOKEN:
 ROLE_TRIAL = "Trial"
 ROLE_ACCESS = "Game Bot Access"
 ROLE_TRAINER = "Trainer"
+ROLE_COMMUNITY = "Community Member"
 
 CATEGORY_NAME = "--- Gamebot ---"
 CHANNEL_SPECS = [
@@ -109,6 +110,12 @@ class GoBigBot(commands.Bot):
         trial_role = await get_or_create_role("trial_role_id", ROLE_TRIAL)
         access_role = await get_or_create_role("access_role_id", ROLE_ACCESS)
         trainer_role = await get_or_create_role("trainer_role_id", ROLE_TRAINER)
+        community_role = discord.utils.get(guild.roles, name=ROLE_COMMUNITY)
+        if community_role is None:
+            community_role = await guild.create_role(
+                name=ROLE_COMMUNITY,
+                reason="GoBig Studios automatic server setup",
+            )
 
         category = guild.get_channel(cfg.get("category_id") or 0)
         if not isinstance(category, discord.CategoryChannel):
@@ -146,6 +153,38 @@ class GoBigBot(commands.Bot):
 
         await db.upsert_guild_config(guild.id, **channel_updates)
         logger.info("Verified server setup for %s (%s)", guild.name, guild.id)
+
+    async def on_member_join(self, member: discord.Member) -> None:
+        try:
+            await self.ensure_guild_setup(member.guild)
+            cfg = await db.get_guild_config(member.guild.id) or {}
+            trial_role = member.guild.get_role(cfg.get("trial_role_id") or 0)
+            community_role = discord.utils.get(
+                member.guild.roles,
+                name=ROLE_COMMUNITY,
+            )
+            roles = [
+                role
+                for role in (trial_role, community_role)
+                if role is not None and role not in member.roles
+            ]
+            if roles:
+                await member.add_roles(
+                    *roles,
+                    reason="Automatic new-member roles",
+                )
+        except discord.Forbidden:
+            logger.exception(
+                "Could not assign new-member roles to %s in %s; check Manage Roles and role hierarchy",
+                member.id,
+                member.guild.id,
+            )
+        except discord.HTTPException:
+            logger.exception(
+                "Discord API error while assigning new-member roles to %s in %s",
+                member.id,
+                member.guild.id,
+            )
 
     async def run_discovery_cycle(self) -> dict:
         if self.http_session is None:

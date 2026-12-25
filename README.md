@@ -14,7 +14,8 @@ Scout Points, and scheduled staff reporting.
   Points are awarded only after approval. Includes `/leaderboard`, `/profile`,
   and `/stats`.
 - Ensures the `Trial`, `Game Bot Access`, and `Trainer` roles and required
-  channels exist without duplicating them on restart.
+  channels exist without duplicating them on restart. New members automatically
+  receive `Trial` and `Community Member`.
 - Provides a randomized 10-question `/exam` (80% passing score, two attempts)
   with persistent admin approval controls.
 - Posts a persistent ticket panel in `#tickets`; private tickets include
@@ -29,7 +30,8 @@ Scout Points, and scheduled staff reporting.
 3. Invite the bot with `Manage Roles`, `Manage Channels`, `Manage Threads`,
    `Create Private Threads`, `View Channels`, `Send Messages`,
    `Read Message History`, and `Attach Files`.
-4. Put the bot's role above the roles it needs to manage.
+4. Put the bot's role above `Trial`, `Community Member`, and any roles it needs
+   to manage.
 5. Set `DISCORD_TOKEN` in the host's environment variables. Do not upload `.env`
    or share your bot token.
 6. Install dependencies with `pip install -r requirements.txt`.
